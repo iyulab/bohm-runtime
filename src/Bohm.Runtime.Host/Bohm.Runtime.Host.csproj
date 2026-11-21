@@ -74,7 +74,7 @@
     <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.80.0" />
     <PackageReference Include="LMSupply.Generator" Version="0.144.0" />
     <PackageReference Include="Markdig" Version="1.5.1" />
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
   </ItemGroup>
 
   <!--
