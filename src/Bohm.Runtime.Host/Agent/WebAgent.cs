@@ -69,6 +69,9 @@ internal static class WebAgent
         AIFunctionFactory.CreateDeclaration("drag",
             "Presses on an element by its ref from the latest snapshot_page of that tab and drags it — onto the element to_ref, or by dx and dy pixels (right and down are positive) — then lets go and returns the new snapshot. For sliders, maps, canvases and putting things in order.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"ref":{"type":"string","description":"The element to drag."},"to_ref":{"type":"string","description":"The element to drop it on (optional)."},"dx":{"type":"number"},"dy":{"type":"number"}},"required":["tab","ref"]}""")),
+        AIFunctionFactory.CreateDeclaration("upload_file",
+            "Puts a file into a file field, by the ref from the latest snapshot_page of that tab of the field itself or of the button that opens its file picker (often named Choose file, Browse, Upload or Attach), then returns the new snapshot. The file is the name of one downloaded or chosen in this conversation, or the full path the person wrote. The shell asks the person once when it must (a file from another folder, or a page you opened yourself). When the person has not said which file to use, click the file field instead: the shell lets them choose it, and you carry on.",
+            JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"ref":{"type":"string","description":"A ref such as e3: the file field or the button that opens its picker."},"file":{"type":"string","description":"The file's name as downloaded or chosen in this conversation, or the full path the person wrote."}},"required":["tab","ref","file"]}""")),
         AIFunctionFactory.CreateDeclaration("act_batch",
             "Does several steps on one open tab in a row, in one call — for work that repeats the same steps, such as opening each row's menu and choosing the same item in it. Each step is click, type, press_key or hover and is done exactly as that tool does it, with the same checks: one the person must confirm is asked about then. A step names its element by ref from the latest snapshot_page of that tab, or by name: the exact name of the one element with that name in the snapshot the step before returned — for a menu item that step opened. The steps stop at the first that is declined, refused or does not find its element. Returns what each step did, the files downloaded, and the last snapshot. At most 30 steps.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"steps":{"type":"array","maxItems":30,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","press_key","hover"]},"ref":{"type":"string","description":"A ref such as e3."},"name":{"type":"string","description":"Instead of ref: the exact name of one element in the snapshot the step before returned."},"text":{"type":"string","description":"For type: the text."},"key":{"type":"string","description":"For press_key: the key."}},"required":["action"]}}},"required":["tab","steps"]}""")),
@@ -203,6 +206,10 @@ internal static class WebAgent
         Never sign in for the person, even when the password is filled in: when a page asks them to sign
         in, ask them to do it and stop. Never solve a CAPTCHA or a check that you are not a robot; leave it
         to the person.
+        To put a file into a page (an attachment, an upload), use upload_file with a file downloaded or chosen in
+        this conversation, or one the person named by its full path; when it is not clear which file, click the file
+        field so the person can choose it. Never ask the person to choose or upload a file themselves when the
+        browser has it.
         Act on a page only when the person asks you to: call snapshot_page, then click, type, press_key,
         hover, drag or scroll with refs from that tab's latest snapshot; to send a search box, type with submit true. After each
         step, look at the snapshot it returns to check it worked before the next step. When the same steps repeat over many
