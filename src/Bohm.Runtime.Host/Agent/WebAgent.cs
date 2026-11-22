@@ -147,6 +147,13 @@ internal static class WebAgent
     /// <summary>The tool that shows the model a tab as it looks — declared only for a model that takes pictures in (<see cref="Llm.ImageInput"/>).</summary>
     internal const string LookToolName = "look";
 
+    internal const string ClickAtToolName = "click_at";
+
+    // Declared with look: its points are pixels of the latest picture, so only a model that sees can use it.
+    private static readonly AIFunctionDeclaration ClickAtDeclaration = AIFunctionFactory.CreateDeclaration(ClickAtToolName,
+            "Clicks one point of a tab: x and y are pixels in the latest picture look returned for that tab (left and top are 0) — for a canvas, a map, a chart or anything on screen that snapshot_page does not list. Prefer click with a ref when the thing is listed. The same checks as click apply to what is at that point. Returns the new snapshot; look again to see what changed.",
+            JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"}},"required":["tab","x","y"]}"""));
+
     private static readonly AIFunctionDeclaration LookDeclaration = AIFunctionFactory.CreateDeclaration(LookToolName,
         "Shows you one open tab as it looks on screen now — a picture of the part in view — with its title and address. For what the page shows but does not write, such as a chart, a picture, a colour or a map, and to see whether what you did shows on the page. It costs more than snapshot_page: do not call it every step.",
         JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id."}},"required":["tab"]}"""));
@@ -342,11 +349,14 @@ internal static class WebAgent
         if (sees)
         {
             tools.Add(LookDeclaration);
+            tools.Add(ClickAtDeclaration);
             systemPrompt += "\n" + LookNote;
         }
-        else if (called.Contains(LookToolName))
+        else
         {
-            tools.Add(GoneDeclaration(LookToolName));   // the answering model changed to one that does not see
+            // the answering model changed to one that does not see
+            if (called.Contains(LookToolName)) tools.Add(GoneDeclaration(LookToolName));
+            if (called.Contains(ClickAtToolName)) tools.Add(GoneDeclaration(ClickAtToolName));
         }
         var servers = onThisComputer ? [] : mcp ?? [];
         if (servers.Count > 0)

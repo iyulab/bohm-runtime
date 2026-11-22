@@ -613,7 +613,7 @@ public sealed class WebAgentTests : IDisposable
         Assert.Equal(FakeProvider.Reply, answer.GetProperty("text").GetString());
         var request = Assert.Single(provider.Asked);
         Assert.Equal("/v1/messages", request.PathAndQuery);
-        Assert.Equal(["act_batch", "add_records_to_app", "change_app", "click", "drag", "go_back", "hover", "list_tabs", "look", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_page", "scroll", "snapshot_page", "tools", "type", "upload_file", "wait_for_person"], JsonDocument.Parse(request.Body).RootElement.GetProperty("tools").EnumerateArray()
+        Assert.Equal(["act_batch", "add_records_to_app", "change_app", "click", "click_at", "drag", "go_back", "hover", "list_tabs", "look", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_page", "scroll", "snapshot_page", "tools", "type", "upload_file", "wait_for_person"], JsonDocument.Parse(request.Body).RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("name").GetString()).Order());
     }
 
