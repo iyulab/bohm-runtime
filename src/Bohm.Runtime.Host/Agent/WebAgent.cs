@@ -72,6 +72,9 @@ internal static class WebAgent
         AIFunctionFactory.CreateDeclaration("upload_file",
             "Puts a file into a file field, by the ref from the latest snapshot_page of that tab of the field itself or of the button that opens its file picker (often named Choose file, Browse, Upload or Attach), then returns the new snapshot. The file is the name of one downloaded or chosen in this conversation, or the full path the person wrote. The shell asks the person once when it must (a file from another folder, or a page you opened yourself). When the person has not said which file to use, click the file field instead: the shell lets them choose it, and you carry on.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"ref":{"type":"string","description":"A ref such as e3: the file field or the button that opens its picker."},"file":{"type":"string","description":"The file's name as downloaded or chosen in this conversation, or the full path the person wrote."}},"required":["tab","ref","file"]}""")),
+        AIFunctionFactory.CreateDeclaration("wait_for_person",
+            "Hands one step to the person and waits until they have done it in that tab, then returns the page as it is now — for signing in when the browser has no saved password, a check that you are not a robot, or a step only they can do (a code sent to their phone). The shell brings the tab to the front, tells the person what to do and notices when it is done (it waits up to 10 minutes). Say in your text what they need to do before you call it.",
+            JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"reason":{"type":"string","enum":["sign-in","robot-check","other"]}},"required":["tab","reason"]}""")),
         AIFunctionFactory.CreateDeclaration("act_batch",
             "Does several steps on one open tab in a row, in one call — for work that repeats the same steps, such as opening each row's menu and choosing the same item in it. Each step is click, type, press_key or hover and is done exactly as that tool does it, with the same checks: one the person must confirm is asked about then. A step names its element by ref from the latest snapshot_page of that tab, or by name: the exact name of the one element with that name in the snapshot the step before returned — for a menu item that step opened. The steps stop at the first that is declined, refused or does not find its element. Returns what each step did, the files downloaded, and the last snapshot. At most 30 steps.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"steps":{"type":"array","maxItems":30,"items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","press_key","hover"]},"ref":{"type":"string","description":"A ref such as e3."},"name":{"type":"string","description":"Instead of ref: the exact name of one element in the snapshot the step before returned."},"text":{"type":"string","description":"For type: the text."},"key":{"type":"string","description":"For press_key: the key."}},"required":["action"]}}},"required":["tab","steps"]}""")),
@@ -203,9 +206,12 @@ internal static class WebAgent
         they open the page themselves you can read it — in Korean, for example: "사용자를 법적으로 보호하기 위해,
         에이전트의 접근을 막아 둔 이 사이트는 스스로 열지 않았습니다. 페이지를 직접 여시면 그 화면은 읽어 드릴 수
         있습니다." Do not open that page another way (a cache, a mirror, another address for it).
-        Never sign in for the person, even when the password is filled in: when a page asks them to sign
-        in, ask them to do it and stop. Never solve a CAPTCHA or a check that you are not a robot; leave it
-        to the person.
+        When a page asks the person to sign in and the browser has filled in their saved password, click the
+        sign-in button: the shell asks the person once, and the password never reaches you. When no password is
+        filled in, call wait_for_person with reason sign-in; never type a password. Never solve a CAPTCHA or a
+        check that you are not a robot: call wait_for_person with reason robot-check. For another step only the
+        person can do (a code sent to their phone), say what is needed and call wait_for_person with reason
+        other. When wait_for_person returns the page, carry on with the task.
         To put a file into a page (an attachment, an upload), use upload_file with a file downloaded or chosen in
         this conversation, or one the person named by its full path; when it is not clear which file, click the file
         field so the person can choose it. Never ask the person to choose or upload a file themselves when the
@@ -241,9 +247,10 @@ internal static class WebAgent
         the way (an open list, menu or dialog, or another element holding the focus), or use another control; if it still
         does not work, stop and tell the person what is in the way. Do not hand the steps back to the person and do not answer from memory when the
         page can show the answer. A cookie or consent banner in the way: choose the option that allows only what is
-        necessary, or close it, and go on. Stop before the result only when the site blocks you, asks the person to
-        sign in or to prove they are not a robot, or the person must decide; then say exactly what stopped you and
-        what is left to do.
+        necessary, or close it, and go on. Do not stop before the result to hand a step to the person:
+        when a step needs them (signing in without a saved password, a robot check, a code only they have), call
+        wait_for_person and carry on when it returns. Stop before the result only when the person declined a step
+        or must decide something you cannot know; then say exactly what is left.
         Refs (e1, e2, ...) and tab ids are for your tool calls only: never write them in your answer;
         name an element by its label or the text on it instead.
         When the person is looking at an app made in Bohm and asks to change it (how it looks, its fields, what it does),
