@@ -1,6 +1,10 @@
 using System.Net;
 using System.Net.Sockets;
 using Bohm.Runtime.Host;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Bohm.Runtime.Tests.Host;
 
@@ -71,6 +75,44 @@ public sealed class HostAddressTests : IDisposable
         {
             await second.StopKeepingDataAsync();
         }
+    }
+
+    [Fact]
+    public async Task When_the_system_refuses_the_remembered_port_a_new_one_is_used_remembered_and_reported()
+    {
+        var first = await RunningHost.StartAsync(_dataRoot);
+        var port = first.Port;
+        await first.StopKeepingDataAsync();
+
+        // Windows refuses a port that has since fallen into a reserved range with access denied, not "in use".
+        var second = await RunningHost.StartAsync(_dataRoot, build: b => b.Services.AddHostedService(s => new RefusePort(s, port)));
+        try
+        {
+            Assert.NotEqual(port, second.Port);
+            Assert.Equal(port, second.PreviousPort);
+            Assert.Equal(second.Port, HostAddress.Read(_dataRoot));
+        }
+        finally
+        {
+            await second.StopKeepingDataAsync();
+        }
+    }
+
+    /// <summary>Fails the start, as the bind itself does on Windows, when the server came up on <paramref name="port"/>.</summary>
+    private sealed class RefusePort(IServiceProvider services, int port) : IHostedLifecycleService
+    {
+        // The server is listening by the time hosted services report started.
+        public Task StartedAsync(CancellationToken cancellationToken)
+        {
+            var bound = services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Select(a => new Uri(a).Port);
+            return bound.Contains(port) ? throw new SocketException((int)SocketError.AccessDenied) : Task.CompletedTask;
+        }
+
+        public Task StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     [Fact]

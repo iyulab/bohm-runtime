@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Bohm.Runtime.Adoption;
 using Bohm.Runtime.Credentials;
 using Bohm.Runtime.Host.Credentials;
@@ -319,7 +320,7 @@ public static class RuntimeHost
 
     /// <summary>
     /// Builds and starts the host. With <see cref="RuntimeHostOptions.Port"/> left unset, the data
-    /// root keeps its address: the remembered port is used again, and only when it is taken does the
+    /// root keeps its address: the remembered port is used again, and only when it is taken — or the system refuses it — does the
     /// host start on a new one — reported in <see cref="StartedRuntime.PreviousPort"/> so the caller
     /// can tell the person that the applications' addresses changed.
     /// </summary>
@@ -342,9 +343,14 @@ public static class RuntimeHost
                 await app.StartAsync().ConfigureAwait(false);
                 return app;
             }
-            catch (IOException)
+            catch (Exception exception)
             {
                 await app.DisposeAsync().ConfigureAwait(false);
+                // Kestrel reports a port in use as IOException but lets other bind refusals through as they are —
+                // on Windows a port the system has since reserved (an excluded port range) is refused with access
+                // denied. The remembered port cannot be used either way, so it is reported the way a taken one is
+                // and a new port is chosen. A port the system chose itself is not retried, so its refusal stands.
+                if (port != 0 && exception is SocketException) throw new IOException($"Port {port} could not be used.", exception);
                 throw;
             }
         }, app => app.ListeningPort(), RememberedPortOptions).ConfigureAwait(false);
