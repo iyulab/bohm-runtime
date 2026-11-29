@@ -27,6 +27,12 @@ internal sealed class RobotsPolicy(IHttpClientFactory http, Egress egress, TimeP
     /// <summary>How long a server error or no answer is kept: a short outage should not keep a site closed for a day.</summary>
     public static readonly TimeSpan KeepFailure = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// The handler robots.txt is fetched with: no cookies, and up to five redirects followed to any host — RFC 9309
+    /// asks crawlers to follow at least five. A redirect still standing after that counts as no file.
+    /// </summary>
+    public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { UseCookies = false, MaxAutomaticRedirections = 5 };
+
     private readonly ConcurrentDictionary<string, (Fetched File, DateTimeOffset At)> _cache = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>What the site of <paramref name="address"/> says about the agent opening it.</summary>

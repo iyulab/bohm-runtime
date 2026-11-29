@@ -212,7 +212,7 @@ public static class RuntimeHost
         {
             client.Timeout = TimeSpan.FromSeconds(10);
             client.DefaultRequestHeaders.UserAgent.ParseAdd(Agent.RobotsPolicy.ProductToken);
-        }).ConfigurePrimaryHttpMessageHandler(options.RobotsHttpHandler ?? (() => new SocketsHttpHandler { UseCookies = false, MaxAutomaticRedirections = 5 }));
+        }).ConfigurePrimaryHttpMessageHandler(options.RobotsHttpHandler ?? Agent.RobotsPolicy.CreateHandler);
         builder.Services.AddSingleton<Agent.RobotsPolicy>();
         builder.Services.AddSingleton(new StorageChannel(new ChannelSessions(), AdoptedAppServing.ChannelOptions));
         builder.Services.AddSingleton(new ProblemReports(AdoptedAppServing.ProblemOptions));
