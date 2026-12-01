@@ -29,7 +29,8 @@ internal sealed class RobotsPolicy(IHttpClientFactory http, Egress egress, TimeP
 
     /// <summary>
     /// The handler robots.txt is fetched with: no cookies, and up to five redirects followed to any host — RFC 9309
-    /// asks crawlers to follow at least five. A redirect still standing after that counts as no file.
+    /// asks crawlers to follow at least five. A redirect still standing after that counts as no file; one from https to
+    /// http, which the handler does not follow, counts as a server error.
     /// </summary>
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { UseCookies = false, MaxAutomaticRedirections = 5 };
 
@@ -63,6 +64,9 @@ internal sealed class RobotsPolicy(IHttpClientFactory http, Egress egress, TimeP
             using var response = await http.CreateClient(ClientName).GetAsync(robots, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             egress.Fetched(robots.Host, 1);
             var status = (int)response.StatusCode;
+            // A redirect from https to http is one the client will not follow: it is handed back without reaching the file,
+            // so it is not "no file" — the site is treated as when it cannot be read.
+            if (status is >= 300 and < 400 && IsDowngrade(response)) return new Fetched(RobotsTxt.Empty, "server-error");
             // 4xx: no file. A redirect still standing after the client followed five is the same — RFC 9309 lets it count as unavailable.
             if (status is (>= 300 and < 500)) return new Fetched(RobotsTxt.Empty, null);
             if (status is < 200 or >= 500) return new Fetched(RobotsTxt.Empty, "server-error");
@@ -77,6 +81,14 @@ internal sealed class RobotsPolicy(IHttpClientFactory http, Egress egress, TimeP
         {
             return new Fetched(RobotsTxt.Empty, "unreachable");
         }
+    }
+
+    private static bool IsDowngrade(HttpResponseMessage response)
+    {
+        var from = response.RequestMessage?.RequestUri;
+        if (from is null || response.Headers.Location is not { } location) return false;
+        var to = location.IsAbsoluteUri ? location : new Uri(from, location);
+        return from.Scheme == Uri.UriSchemeHttps && to.Scheme == Uri.UriSchemeHttp;
     }
 
     private sealed record Fetched(RobotsTxt Rules, string? Failure);

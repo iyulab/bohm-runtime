@@ -60,6 +60,21 @@ public sealed class RobotsPolicyTests : IAsyncLifetime
         Assert.Contains(fetched.EnumerateArray(), h => h.GetProperty("host").GetString() == "papers.example" && h.GetProperty("count").GetInt32() == 1);
     }
 
+    [Fact]
+    public async Task A_redirect_from_https_to_http_that_the_client_will_not_follow_allows_nothing()
+    {
+        // The client does not follow an https -> http redirect and hands the 3xx back; that is not "no file".
+        _sites.Answer("https://secure.example", HttpStatusCode.MovedPermanently, "", location: "http://secure.example/robots.txt");
+        _sites.Answer("https://moved.example", HttpStatusCode.Found, "", location: "https://other.example/robots.txt");
+
+        var downgraded = await CheckAsync("https://secure.example/private");
+        var standing = await CheckAsync("https://moved.example/page");
+
+        Assert.False(downgraded.GetProperty("allowed").GetBoolean());
+        Assert.Equal("server-error", downgraded.GetProperty("reason").GetString());
+        Assert.True(standing.GetProperty("allowed").GetBoolean());
+    }
+
     [Theory]
     [InlineData("file:///C:/secret.txt")]
     [InlineData("not an address")]
@@ -77,12 +92,12 @@ public sealed class RobotsPolicyTests : IAsyncLifetime
     /// <summary>Sites by origin: each answers its robots.txt with a status and a body; an origin not set does not answer.</summary>
     private sealed class Sites : HttpMessageHandler
     {
-        private readonly Dictionary<string, (HttpStatusCode Status, string Body)> _answers = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (HttpStatusCode Status, string Body, string? Location)> _answers = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, int> _requests = new(StringComparer.OrdinalIgnoreCase);
 
         public bool SentCookie { get; private set; }
 
-        public void Answer(string origin, HttpStatusCode status, string body) => _answers[origin] = (status, body);
+        public void Answer(string origin, HttpStatusCode status, string body, string? location = null) => _answers[origin] = (status, body, location);
 
         public int Requests(string url)
         {
@@ -96,7 +111,9 @@ public sealed class RobotsPolicyTests : IAsyncLifetime
             SentCookie |= request.Headers.Contains("Cookie");
             if (!_answers.TryGetValue(url.GetLeftPart(UriPartial.Authority), out var answer))
                 throw new HttpRequestException("No answer.");
-            return Task.FromResult(new HttpResponseMessage(answer.Status) { Content = new StringContent(answer.Body, Encoding.UTF8, "text/plain") });
+            var response = new HttpResponseMessage(answer.Status) { Content = new StringContent(answer.Body, Encoding.UTF8, "text/plain"), RequestMessage = request };
+            if (answer.Location is not null) response.Headers.Location = new Uri(answer.Location);
+            return Task.FromResult(response);
         }
     }
 }
