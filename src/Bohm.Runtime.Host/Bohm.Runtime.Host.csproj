@@ -45,14 +45,14 @@
   <!-- Each application on its own origin: security profile, injection, the storage channel, previews, ports. -->
   <ItemGroup>
     <PackageReference Include="LocalOrigin.AspNetCore" Version="0.8.1" />
-    <PackageReference Include="TauriKit.Sidecar.Loopback.AspNetCore" Version="0.34.0" />
+    <PackageReference Include="TauriKit.Sidecar.Loopback.AspNetCore" Version="0.35.1" />
     <!-- The Windows Credential Manager entries a tauri-kit shell shares (Credentials/WindowsCredentialVault.cs). -->
-    <PackageReference Include="TauriKit.Credentials" Version="0.34.0" />
+    <PackageReference Include="TauriKit.Credentials" Version="0.35.1" />
   </ItemGroup>
 
   <!-- Durable files: settings replaced whole (temp sibling, flushed, one rename) and folders sent to the platform's trash. -->
   <ItemGroup>
-    <PackageReference Include="DesktopHost.Files" Version="0.7.0" />
+    <PackageReference Include="DesktopHost.Files" Version="0.8.0" />
   </ItemGroup>
 
   <!-- Signing in to the Bohm account: OAuth 2.0 for native apps (RFC 8252) against the identity service the cloud names. -->
@@ -65,14 +65,14 @@
     conversion between the OpenAI chat wire shape and Microsoft.Extensions.AI.
   -->
   <ItemGroup>
-    <PackageReference Include="IronHive.Agent" Version="0.85.0" />
+    <PackageReference Include="IronHive.Agent" Version="0.87.0" />
     <PackageReference Include="IronHive.Extensions.AI" Version="0.80.0" />
     <PackageReference Include="IronHive.Providers.Declarations" Version="0.80.0" />
     <PackageReference Include="IronHive.Providers.Anthropic" Version="0.80.0" />
     <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.80.0" />
     <PackageReference Include="IronHive.Providers.OpenAI" Version="0.80.0" />
     <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.80.0" />
-    <PackageReference Include="LMSupply.Generator" Version="0.143.0" />
+    <PackageReference Include="LMSupply.Generator" Version="0.144.0" />
     <PackageReference Include="Markdig" Version="1.5.1" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
   </ItemGroup>
@@ -84,7 +84,7 @@
     loads from the runtime's directory.
   -->
   <ItemGroup>
-    <PackageReference Include="LMSupply.Transcriber" Version="0.143.0" />
+    <PackageReference Include="LMSupply.Transcriber" Version="0.144.0" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.31.1" />
   </ItemGroup>
 
