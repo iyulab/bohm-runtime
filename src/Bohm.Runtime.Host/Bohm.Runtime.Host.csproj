@@ -65,16 +65,16 @@
     conversion between the OpenAI chat wire shape and Microsoft.Extensions.AI.
   -->
   <ItemGroup>
-    <PackageReference Include="IronHive.Agent" Version="0.87.0" />
-    <PackageReference Include="IronHive.Extensions.AI" Version="0.80.0" />
-    <PackageReference Include="IronHive.Providers.Declarations" Version="0.80.0" />
-    <PackageReference Include="IronHive.Providers.Anthropic" Version="0.80.0" />
-    <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.80.0" />
-    <PackageReference Include="IronHive.Providers.OpenAI" Version="0.80.0" />
-    <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.80.0" />
+    <PackageReference Include="IronHive.Agent" Version="0.88.0" />
+    <PackageReference Include="IronHive.Extensions.AI" Version="0.81.0" />
+    <PackageReference Include="IronHive.Providers.Declarations" Version="0.81.0" />
+    <PackageReference Include="IronHive.Providers.Anthropic" Version="0.81.0" />
+    <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.81.0" />
+    <PackageReference Include="IronHive.Providers.OpenAI" Version="0.81.0" />
+    <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.81.0" />
     <PackageReference Include="LMSupply.Generator" Version="0.144.0" />
     <PackageReference Include="Markdig" Version="1.5.1" />
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
   </ItemGroup>
 
   <!--
