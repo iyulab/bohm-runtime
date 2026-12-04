@@ -72,6 +72,9 @@ internal static class WebAgent
         AIFunctionFactory.CreateDeclaration("upload_file",
             "Puts a file into a file field, by the ref from the latest snapshot_page of that tab of the field itself or of the button that opens its file picker (often named Choose file, Browse, Upload or Attach), then returns the new snapshot. The file is the name of one downloaded or chosen in this conversation, or the full path the person wrote. The shell asks the person once when it must (a file from another folder, or a page you opened yourself). When the person has not said which file to use, click the file field instead: the shell lets them choose it, and you carry on.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"ref":{"type":"string","description":"A ref such as e3: the file field or the button that opens its picker."},"file":{"type":"string","description":"The file's name as downloaded or chosen in this conversation, or the full path the person wrote."}},"required":["tab","ref","file"]}""")),
+        AIFunctionFactory.CreateDeclaration("save_page",
+            "Saves one open tab as a file in the person's Downloads folder and returns the file's name: a screenshot of the part in view, a full-screenshot of the whole page from top to bottom, or the document itself when the tab shows a PDF, a picture or another file. For any request to take, capture or save a screenshot, and to download the document that is open. Nothing leaves the computer, so the person is not asked.",
+            JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"as":{"type":"string","enum":["screenshot","full-screenshot","document"]}},"required":["tab","as"]}""")),
         AIFunctionFactory.CreateDeclaration("answer_dialog",
             "Answers the dialog a page opened in a tab — an alert, a confirm, a prompt, or a question before leaving the page — when a result says one is open: accept true presses OK, false presses Cancel; for a prompt, text is what to type. Then returns the new snapshot. Before an OK that cannot be taken back (deleting, paying, sending), the shell asks the person, as it does for such a click.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string"},"accept":{"type":"boolean"},"text":{"type":"string","description":"For a prompt: the text to answer with (optional)."}},"required":["tab","accept"]}""")),
@@ -229,6 +232,10 @@ internal static class WebAgent
         this conversation, or one the person named by its full path; when it is not clear which file, click the file
         field so the person can choose it. Never ask the person to choose or upload a file themselves when the
         browser has it.
+        To keep a page as a file (a screenshot, a capture, the PDF that is open), call save_page; never say you cannot
+        save one and never send the person to a keyboard shortcut or another program for it. When they ask for several
+        pages or all pages of a site, find them in its menu and links, open them one after another in the tab, save each
+        as a full-screenshot and go on without asking in between; at the end list what was saved and any page you did not save.
         Act on a page only when the person asks you to: call snapshot_page, then click, type, press_key,
         hover, drag or scroll with refs from that tab's latest snapshot; to send a search box, type with submit true. After each
         step, look at the snapshot it returns to check it worked before the next step. When the same steps repeat over many
