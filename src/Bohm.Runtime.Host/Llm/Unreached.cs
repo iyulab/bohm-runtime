@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Authentication;
 
@@ -12,7 +14,7 @@ namespace Bohm.Runtime.Host.Llm;
 /// </summary>
 internal static class Unreached
 {
-    /// <summary>The server's name does not resolve.</summary>
+    /// <summary>The server's name does not resolve, though this computer is on a network.</summary>
     public const string HostNotFound = "host-not-found";
 
     /// <summary>Nothing accepts connections at the address.</summary>
@@ -44,8 +46,45 @@ internal static class Unreached
     /// <summary>
     /// Why the server was not reached, or <see langword="null"/> when the failure says none of the values here.
     /// What is more particular is read first: the secure handshake and the name, then the socket's own code, then the time.
+    /// A computer that is on no network fails at the name first, whatever the address, so a name that does not resolve there is
+    /// <see cref="NoNetwork"/>.
     /// </summary>
-    public static string? Of(Exception failure)
+    public static string? Of(Exception failure) => Of(failure, OnANetwork);
+
+    /// <summary><see cref="Of(Exception)"/> with whether this computer is on a network asked of <paramref name="onANetwork"/> — only when the name is what failed.</summary>
+    internal static string? Of(Exception failure, Func<bool> onANetwork) =>
+        Read(failure) is var why && why == HostNotFound && !onANetwork() ? NoNetwork : why;
+
+    /// <summary>Whether any of this computer's interfaces is <see cref="Joined"/> to a network. Not being able to tell is yes: the failure's own word stands.</summary>
+    private static bool OnANetwork()
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces().Any(i =>
+            {
+                if (i.OperationalStatus != OperationalStatus.Up || i.NetworkInterfaceType == NetworkInterfaceType.Loopback) return false;
+                var ip = i.GetIPProperties();
+                return Joined(ip.UnicastAddresses.Select(a => a.Address), ip.GatewayAddresses.Select(g => g.Address), ip.DnsAddresses);
+            });
+        }
+        catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Whether an interface that is up leads to a network a name could be looked up on: it has an address another computer gave or
+    /// could reach, and a gateway or a name server. An interface a virtual machine made on this computer has the address only.
+    /// </summary>
+    internal static bool Joined(IEnumerable<IPAddress> addresses, IEnumerable<IPAddress> gateways, IEnumerable<IPAddress> nameServers) =>
+        addresses.Any(Given) && (gateways.Any(g => !g.Equals(IPAddress.Any) && !g.Equals(IPAddress.IPv6Any)) || nameServers.Any(n => !n.IsIPv6SiteLocal));
+
+    /// <summary>Not an address an interface gives itself when nothing answers it (169.254.x.x, fe80::).</summary>
+    private static bool Given(IPAddress address) =>
+        !IPAddress.IsLoopback(address) && !address.IsIPv6LinkLocal && address.GetAddressBytes() is not [169, 254, _, _];
+
+    private static string? Read(Exception failure)
     {
         var chain = Chain(failure).ToList();
         if (chain.Any(e => e is AuthenticationException or HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }))

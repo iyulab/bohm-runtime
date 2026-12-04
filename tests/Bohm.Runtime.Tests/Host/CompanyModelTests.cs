@@ -114,6 +114,30 @@ public sealed class CompanyModelTests : IAsyncLifetime
             Assert.Equal("no-network", Unreached.Of(new HttpRequestException(HttpRequestError.ConnectionError, "no road", new System.Net.Sockets.SocketException((int)code))));
     }
 
+    [Fact]
+    public void A_name_that_does_not_resolve_is_the_address_only_when_this_computer_is_on_a_network()
+    {
+        var name = new HttpRequestException(HttpRequestError.NameResolutionError, "no such host", new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound));
+        Assert.Equal("host-not-found", Unreached.Of(name, () => true));
+        Assert.Equal("no-network", Unreached.Of(name, () => false));
+        // A computer on no network still reaches itself: a server here that is not running is the server's doing.
+        var refused = new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.ConnectionRefused);
+        Assert.Equal("connection-refused", Unreached.Of(refused, () => false));
+    }
+
+    [Theory]
+    [InlineData("192.168.0.20", "192.168.0.1", "", true)]
+    [InlineData("10.8.0.2", "", "10.8.0.1", true)] // a VPN names its servers and may have no gateway
+    [InlineData("192.168.64.1", "", "", false)] // what a virtual machine on this computer made
+    [InlineData("169.254.10.4 fe80::1", "192.168.0.1", "", false)] // nothing gave it an address
+    [InlineData("172.28.0.1", "0.0.0.0", "fec0:0:0:ffff::1", false)] // the placeholders Windows lists when none is set
+    [InlineData("", "", "", false)]
+    public void An_interface_leads_to_a_network_when_it_was_given_an_address_and_a_way_on(string addresses, string gateways, string nameServers, bool joined)
+    {
+        static IEnumerable<System.Net.IPAddress> Parse(string list) => list.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(System.Net.IPAddress.Parse);
+        Assert.Equal(joined, Unreached.Joined(Parse(addresses), Parse(gateways), Parse(nameServers)));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
