@@ -252,6 +252,18 @@ internal static partial class ControlPlane
                 await context.RequestServices.GetRequiredService<Sharing.CompanyServerClient>().HandleAsync(context).ConfigureAwait(false);
                 break;
 
+            case ("POST", ["backup"]):
+                await BackupAsync(context, catalog, cancel).ConfigureAwait(false);
+                break;
+
+            case ("GET", ["backup"]):
+                await LatestBackupAsync(context, cancel).ConfigureAwait(false);
+                break;
+
+            case ("POST", ["backup", "check"]):
+                await CheckBackupAsync(context, catalog, cancel).ConfigureAwait(false);
+                break;
+
             case ("POST", ["registries", "read"]):
                 await ReadRegistryAsync(context, catalog, cancel).ConfigureAwait(false);
                 break;

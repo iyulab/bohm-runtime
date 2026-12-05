@@ -1,0 +1,154 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Bohm.Runtime.Host.Adoption;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Bohm.Runtime.Tests.Host;
+
+/// <summary>A copy of the whole data root, kept outside it, and coming back into an empty one.</summary>
+public sealed class DataBackupTests
+{
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    private static readonly string[] ShellFiles = ["shell/settings.json"];
+
+    private const string Records = """[{"title":"Bridge check","due":"12-20"},{"title":"Road repair","due":"12-12"},{"title":"Park lights","due":"12-21"}]""";
+
+    private static async Task<HttpResponseMessage> PostAsync(RunningHost host, string path, object body)
+    {
+        using var client = host.ControlClient();
+        return await client.PostAsync(path, JsonContent.Create(body), Cancel);
+    }
+
+    private static async Task<JsonElement> JsonOf(HttpResponseMessage response) =>
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync(Cancel)).RootElement.Clone();
+
+    /// <summary>A data root as a person leaves it: one application with records and two revisions, choices, and what must not travel.</summary>
+    private static async Task<(RunningHost Host, string Id)> UsedAsync()
+    {
+        var host = await RunningHost.StartAsync();
+        var id = await host.AdoptAsync("<!doctype html><title>Notices</title><p>first</p>");
+        var page = await host.LoadAsync(id);
+        var value = JsonSerializer.Serialize(Records);
+        HttpAssert.Status(HttpStatusCode.OK, await host.PostStorageAsync(id, page, $$"""{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"notices","value":{{value}}}]}"""));
+        var open = await host.Services.GetRequiredService<OpenApps>().GetAsync(id);
+        await host.Catalog.ReviseAsync(id, Encoding.UTF8.GetBytes("<!doctype html><title>Notices</title><p>second</p>"), null, open.Storage, cancellationToken: Cancel);
+
+        File.WriteAllText(Path.Combine(host.DataRoot, "providers.json"), """{"providers":[]}""");
+        File.WriteAllText(Path.Combine(host.DataRoot, "mcp.json"), """{"servers":{"files":{"command":"files","env":{"TOKEN":"secret-value"}}}}""");
+        File.WriteAllText(Path.Combine(host.DataRoot, "local-model.json"), """{"path":"/somewhere/model.gguf"}""");
+        Directory.CreateDirectory(Path.Combine(host.DataRoot, "sharing"));
+        File.WriteAllText(Path.Combine(host.DataRoot, "sharing", "client.json"), """{"token":"bearer-secret"}""");
+        Directory.CreateDirectory(Path.Combine(host.DataRoot, "shell"));
+        File.WriteAllText(Path.Combine(host.DataRoot, "shell", "settings.json"), """{"language":"ko"}""");
+        File.WriteAllText(Path.Combine(host.DataRoot, "shell", "runtime.log"), "log");
+        return (host, id);
+    }
+
+    [Fact]
+    public async Task A_copy_comes_back_into_an_empty_data_root_with_records_revisions_and_choices_and_without_secrets()
+    {
+        var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
+        var (host, id) = await UsedAsync();
+        await using (host)
+        {
+            using var made = await PostAsync(host, "/__control/backup", new { to = place, with = ShellFiles });
+            HttpAssert.Status(HttpStatusCode.OK, made);
+            var summary = await JsonOf(made);
+            Assert.Equal((1, 3), (summary.GetProperty("apps").GetInt32(), summary.GetProperty("records").GetInt32()));
+            var copy = summary.GetProperty("folder").GetString()!;
+            Assert.Equal(place, Path.GetDirectoryName(copy));
+
+            using (var client = host.ControlClient())
+            {
+                var latest = await client.GetFromJsonAsync<JsonElement>($"/__control/backup?at={Uri.EscapeDataString(place)}", Cancel);
+                Assert.Equal(copy, latest.GetProperty("latest").GetProperty("folder").GetString());
+            }
+
+            // What only this computer can use, or must not carry, stays behind.
+            Assert.False(Directory.Exists(Path.Combine(copy, "sharing")));
+            Assert.False(File.Exists(Path.Combine(copy, "local-model.json")));
+            Assert.False(File.Exists(Path.Combine(copy, "shell", "runtime.log")));
+            Assert.DoesNotContain("secret-value", File.ReadAllText(Path.Combine(copy, "mcp.json")), StringComparison.Ordinal);
+            Assert.Contains("TOKEN", File.ReadAllText(Path.Combine(copy, "mcp.json")), StringComparison.Ordinal);
+
+            // A copy goes back only into an empty data root.
+            using var here = await PostAsync(host, "/__control/backup/check", new { from = place });
+            Assert.Equal(HttpStatusCode.BadRequest, here.StatusCode);
+            Assert.Equal("not-empty", (await JsonOf(here)).GetProperty("reason").GetString());
+        }
+
+        // A new computer: checked by its runtime, copied in while nothing runs, then started.
+        var fresh = Directory.CreateTempSubdirectory("bohm-fresh-").FullName;
+        string checkedCopy;
+        await using (var empty = await RunningHost.StartAsync())
+        {
+            using var check = await PostAsync(empty, "/__control/backup/check", new { from = place });
+            HttpAssert.Status(HttpStatusCode.OK, check);
+            checkedCopy = (await JsonOf(check)).GetProperty("folder").GetString()!;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(checkedCopy, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(checkedCopy, file);
+            if (relative == "backup.json") continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(fresh, relative))!);
+            File.Copy(file, Path.Combine(fresh, relative));
+        }
+
+        await using var restored = await RunningHost.StartAsync(fresh);
+        var app = Assert.Single(await restored.Catalog.ListAsync(Cancel));
+        Assert.Equal(id, app.Id);
+        Assert.Contains("Road repair", (await restored.LoadAsync(id)).Items, StringComparison.Ordinal);
+        Assert.Equal(2, (await restored.Catalog.ListRevisionsAsync(id, Cancel)).Count);
+        Assert.True(File.Exists(Path.Combine(fresh, "providers.json")));
+        Assert.Equal("""{"language":"ko"}""", File.ReadAllText(Path.Combine(fresh, "shell", "settings.json")));
+    }
+
+    [Fact]
+    public async Task A_copy_that_no_longer_reads_as_written_is_refused()
+    {
+        var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
+        var (host, _) = await UsedAsync();
+        string copy;
+        await using (host)
+        {
+            using var made = await PostAsync(host, "/__control/backup", new { to = place });
+            copy = (await JsonOf(made)).GetProperty("folder").GetString()!;
+        }
+
+        File.AppendAllText(Directory.EnumerateFiles(Path.Combine(copy, "adopted"), "app.html", SearchOption.AllDirectories).First(), "changed");
+        await using var empty = await RunningHost.StartAsync();
+        using var check = await PostAsync(empty, "/__control/backup/check", new { from = copy });
+        Assert.Equal(HttpStatusCode.BadRequest, check.StatusCode);
+        Assert.Equal("damaged", (await JsonOf(check)).GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task A_place_inside_the_data_root_is_refused_and_only_the_newest_copies_are_kept()
+    {
+        var (host, _) = await UsedAsync();
+        await using (host)
+        {
+            using var inside = await PostAsync(host, "/__control/backup", new { to = host.DataRoot });
+            Assert.Equal("inside", (await JsonOf(inside)).GetProperty("reason").GetString());
+
+            var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
+            Directory.CreateDirectory(Path.Combine(place, "my photos"));   // the person's own folder there is never touched
+            for (var i = 0; i < 9; i++)
+            {
+                Directory.CreateDirectory(Path.Combine(place, $"2020-01-0{i + 1} 090000"));
+                File.WriteAllText(Path.Combine(place, $"2020-01-0{i + 1} 090000", "backup.json"), "{}");
+            }
+
+            HttpAssert.Status(HttpStatusCode.OK, await PostAsync(host, "/__control/backup", new { to = place }));
+            var left = Directory.EnumerateDirectories(place).Select(Path.GetFileName).ToList();
+            Assert.Contains("my photos", left);
+            Assert.Equal(ControlPlaneBackupsKept + 1, left.Count);
+        }
+    }
+
+    private const int ControlPlaneBackupsKept = 7;
+}
