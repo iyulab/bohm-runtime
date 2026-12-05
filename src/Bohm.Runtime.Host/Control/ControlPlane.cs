@@ -39,7 +39,9 @@ namespace Bohm.Runtime.Host.Control;
 /// <item><term><c>PUT /__control/apps/{id}/sources/{name}</c></term><description>Declares a source from <c>{ rule: { site, selector, columns, read? }, granted }</c> — <c>read</c>, what to read out of a page with no table in the person's words, in place of a <c>selector</c> (the caller reads the rows with <c>/__control/agent/rows</c>) — <c>granted</c> when the person has just allowed the site to be read — or replaces its rule; readings already kept stay. Names are lowercase letters, digits and hyphens. 400 for a bad name or rule.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/sources/{name}/readings</c></term><description>Keeps what was read, <c>{ source, columns, rows: [[cell, …]], scheduled? }</c>, and answers it as the application will read it — for a <c>scheduled</c> reading <c>{ changed, reading }</c>, where a reading that finds the rows last kept keeps nothing new (<c>changed: false</c>). Refused, with nothing kept: 403 <c>{ code: "not-granted" | "outside-grant" }</c> without permission or for a page not under the permitted site; 409 <c>{ code: "shape-mismatch", columns }</c> when the columns are not the rule's, in order, or a row lacks a cell. The application reads it at <c>/__bohm/sources/{name}</c> (see <see cref="SourcesServing"/>).</description></item>
 /// <item><term><c>DELETE /__control/apps/{id}/sources/{name}/grant</c></term><description>Takes back the permission to read the source; its rule and readings stay — and its schedule ends.</description></item>
-/// <item><term><c>PUT /__control/apps/{id}/sources/{name}/schedule</c></term><description>Sets how often the person wants the source read on its own while the browser runs — <c>{ everyMinutes, aiRead? }</c>, at least 1, or <c>{ everyMinutes: null }</c> to stop; for a source read by the model (<c>rule.read</c>) only with <c>aiRead: true</c>, the person's yes to sending the page's text to the model that answers on each reading (409 <c>ai-read-ask</c> without it — kept as <c>grant.aiRead</c>, ending with the schedule; a schedule kept without it stays stopped, reason <c>ai-read-consent</c>) — and answers the source, with <c>grant.every</c> and its <c>watch</c> (<c>{ nextAt, checkedAt, failures, lastFailure, reason, halted, failingSince }</c> — <c>failingSince</c> when the failures in a row began). Due at once when its last reading is older than the schedule. 400 <c>{ code: "too-often" }</c> under a minute; 409 <c>{ code: "not-granted" }</c> without permission; 404 for an unknown source.</description></item>
+/// <item><term><c>PUT /__control/apps/{id}/sources/{name}/schedule</c></term><description>Sets how often the person wants the source read on its own while the browser runs — <c>{ everyMinutes, aiRead?, at? }</c>, at least 1 — <c>at</c> (<c>"09:00"</c>, local) reads once a day at that time, a turn missed while the browser was off read once when it runs again — or <c>{ everyMinutes: null }</c> to stop; for a source read by the model (<c>rule.read</c>) only with <c>aiRead: true</c>, the person's yes to sending the page's text to the model that answers on each reading (409 <c>ai-read-ask</c> without it — kept as <c>grant.aiRead</c>, ending with the schedule; a schedule kept without it stays stopped, reason <c>ai-read-consent</c>) — and answers the source, with <c>grant.every</c> and its <c>watch</c> (<c>{ nextAt, checkedAt, failures, lastFailure, reason, halted, failingSince }</c> — <c>failingSince</c> when the failures in a row began). Due at once when its last reading is older than the schedule. 400 <c>{ code: "too-often" }</c> under a minute; 409 <c>{ code: "not-granted" }</c> without permission; 404 for an unknown source.</description></item>
+/// <item><term><c>GET /__control/sources/changes</c></term><description>The applications, not archived, with rows new or changed in what they read since the person last looked: <c>[{ app, added, changed }]</c>.</description></item>
+/// <item><term><c>GET /__control/apps/{id}/sources/changes</c></term><description>What each source's rows became since the person last looked (since its first reading before they ever did), rows told apart by their first column: <c>[{ source, since, readAt, added: [row], changed: [{ before, after }], removed, count }]</c>, sources with nothing to tell left out. <c>POST …/sources/seen</c> — the person has seen it all (204).</description></item>
 /// <item><term><c>GET /__control/sources/due</c></term><description>The sources due to be read on their schedule now, across the applications that are not archived: <c>[{ app, source }]</c>. Stopped ones (they wait for the person) are not among them.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/sources/{name}/failures</c></term><description>A scheduled reading failed, <c>{ kind: "transient" | "needs-person" | "shape-changed" | "refused", reason?, retryAfterSeconds? }</c>: <c>transient</c> waits the schedule, doubling with each in a row up to an hour (at least what the site asked for); <c>shape-changed</c> tries once more, then stops; the others stop until the person reads the source once. Answers the source. 404 for an unknown source or one not on a schedule; 400 for another body.</description></item>
 /// <item><term><c>GET /__control/apps/page-targets</c></term><description>The applications a web page can be sent to — those whose manifest declares a <c>share_target</c> (GET) — in the catalog's order: <c>[{ id, params: { title, text, url } }]</c>, each param the query name the manifest gives it, or <c>null</c>. Archived applications are not among them.</description></item>
@@ -177,6 +179,27 @@ internal static partial class ControlPlane
                 }
 
                 await response.WriteAsJsonAsync(due, SourcesHttpJson.Default.ListDueSource, cancellationToken: cancel).ConfigureAwait(false);
+                break;
+
+            case ("GET", ["sources", "changes"]):
+                // Like «due»: each application's sources file, without opening the application — for the counts beside it in the sidebar and the library.
+                var told = new List<SourcesServing.AppChanges>();
+                foreach (var listed in (await catalog.ReadListingAsync(cancel).ConfigureAwait(false)).Apps)
+                {
+                    if (listed.ArchivedAt is not null) continue;
+                    try
+                    {
+                        using var listedSources = catalog.OpenSources(listed.Id);
+                        var changes = await SourcesServing.ChangesOfAsync(listedSources, cancel).ConfigureAwait(false);
+                        var (added, changed) = (changes.Sum(c => c.Added.Count), changes.Sum(c => c.Changed.Count));
+                        if (added + changed > 0) told.Add(new SourcesServing.AppChanges(listed.Id, added, changed));
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or KeyNotFoundException)
+                    {
+                    }
+                }
+
+                await response.WriteAsJsonAsync(told, SourcesHttpJson.Default.ListAppChanges, cancellationToken: cancel).ConfigureAwait(false);
                 break;
 
             case ("GET", ["apps", "unreadable"]):

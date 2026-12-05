@@ -48,13 +48,37 @@ public sealed record SourceRule(string Site, string Selector, IReadOnlyList<stri
 /// page's text to the model that answers, so the schedule also needs the person's yes to that (<paramref name="AiRead"/>), given
 /// when they turned the schedule on; it ends with the schedule.
 /// </summary>
-public sealed record SourceGrant(string Site, DateTimeOffset GrantedAt, TimeSpan? Every = null, bool AiRead = false);
+public sealed record SourceGrant(string Site, DateTimeOffset GrantedAt, TimeSpan? Every = null, bool AiRead = false, int? AtMinute = null)
+{
+    /// <summary>
+    /// For a schedule of once a day, the local time of day it is read at, in minutes after midnight (<c>540</c> is 09:00) —
+    /// <see langword="null"/> for a day after the last reading.
+    /// </summary>
+    public int? AtMinute { get; init; } = AtMinute is >= 0 and < 1440 ? AtMinute : null;
+}
 
 /// <summary>
 /// A source an application reads from: its rule, the permission for it (if any), when a reading was last kept,
 /// and — while it is read on a schedule — the schedule's state (<see cref="Watch"/>).
 /// </summary>
-public sealed record AppSource(string Name, SourceRule Rule, SourceGrant? Grant, DateTimeOffset? LastReadAt, SourceWatch? Watch = null);
+/// <para><see cref="SeenAt"/> is when the person last said they had seen what changed (<see cref="AppSources.SeenAsync"/>): what changed
+/// since is told until they say so again (<see cref="AppSources.ChangesAsync"/>).</para>
+public sealed record AppSource(string Name, SourceRule Rule, SourceGrant? Grant, DateTimeOffset? LastReadAt, SourceWatch? Watch = null, DateTimeOffset? SeenAt = null);
+
+/// <summary>
+/// What a source's rows became since the person last looked (<see cref="AppSources.ChangesAsync"/>): rows told apart by their first
+/// column — <see cref="Added"/> rows whose first cell is new, <see cref="Changed"/> rows whose other cells differ (before, after), and how
+/// many rows are gone. <see cref="Since"/> is the reading compared with; <see cref="ReadAt"/> the latest.
+/// </summary>
+public sealed record SourceChanges(string Source, DateTimeOffset Since, DateTimeOffset ReadAt, IReadOnlyList<IReadOnlyDictionary<string, string>> Added,
+    IReadOnlyList<SourceRowChange> Changed, int Removed)
+{
+    /// <summary>How many rows to tell the person about — new and changed ones.</summary>
+    public int Count => Added.Count + Changed.Count;
+}
+
+/// <summary>One row as it was and as it is.</summary>
+public sealed record SourceRowChange(IReadOnlyDictionary<string, string> Before, IReadOnlyDictionary<string, string> After);
 
 /// <summary>Why a scheduled reading failed, as the reader saw it — each is met differently (<see cref="AppSources.ReportFailureAsync"/>).</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<SourceFailure>))]
@@ -284,7 +308,7 @@ public sealed partial class AppSources : IDisposable
                 source,
                 [.. rows.Select(r => (IReadOnlyDictionary<string, string>)columns.Zip(r).ToDictionary(p => p.First, p => p.Second, StringComparer.Ordinal))]);
             var hash = HashOf(rows);
-            var watch = declared.Grant?.Every is { } every ? new SourceWatch(NextAfter(name, now, every), now, RowsHash: hash) : null;
+            var watch = declared.Grant is { Every: not null } scheduledGrant ? new SourceWatch(NextAfter(name, now, scheduledGrant), now, RowsHash: hash) : null;
             if (scheduled && declared.Watch?.RowsHash == hash)
             {
                 sources[at] = declared with { Watch = watch };
@@ -317,8 +341,22 @@ public sealed partial class AppSources : IDisposable
     /// with <paramref name="aiRead"/> — the person's yes to sending the page's text to the model that answers on each reading
     /// (otherwise <see cref="ScheduleOutcome.AiReadAsk"/>). The yes is kept with the schedule and ends with it.
     /// </summary>
-    public async Task<(ScheduleOutcome Outcome, AppSource? Source)> ScheduleAsync(string name, TimeSpan? every, bool aiRead, CancellationToken cancellationToken = default)
+    public Task<(ScheduleOutcome Outcome, AppSource? Source)> ScheduleAsync(string name, TimeSpan? every, bool aiRead, CancellationToken cancellationToken = default) =>
+        ScheduleAsync(name, every, aiRead, atMinute: null, cancellationToken);
+
+    /// <summary>
+    /// Sets the schedule as above, and with <paramref name="atMinute"/> (minutes after local midnight) to read once a day at that local
+    /// time — <paramref name="every"/> is then a day. A turn missed while the browser was off is read once when it next runs, not once per
+    /// missed day.
+    /// </summary>
+    public async Task<(ScheduleOutcome Outcome, AppSource? Source)> ScheduleAsync(string name, TimeSpan? every, bool aiRead, int? atMinute, CancellationToken cancellationToken = default)
     {
+        if (atMinute is not null && every is not null)
+        {
+            if (atMinute is < 0 or >= 1440) return (ScheduleOutcome.TooOften, null);
+            every = TimeSpan.FromDays(1);
+        }
+
         if (every < MinimumEvery) return (ScheduleOutcome.TooOften, null);
         if (!IsValidName(name)) return (ScheduleOutcome.Unknown, null);
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -333,10 +371,11 @@ public sealed partial class AppSources : IDisposable
             if (every is not null && declared.Rule.ReadByModel && !aiRead) return (ScheduleOutcome.AiReadAsk, null);
 
             var now = _clock.GetUtcNow();
-            var watch = every is { } e
-                ? new SourceWatch(declared.LastReadAt is { } last && last + e > now ? NextAfter(name, last, e) : now, RowsHash: declared.Watch?.RowsHash)
+            var scheduled = grant with { Every = every, AiRead = every is not null && declared.Rule.ReadByModel && aiRead, AtMinute = every is null ? null : atMinute };
+            var watch = every is not null
+                ? new SourceWatch(declared.LastReadAt is { } last && NextAfter(name, last, scheduled) is var next && next > now ? next : now, RowsHash: declared.Watch?.RowsHash)
                 : null;
-            sources[at] = declared with { Grant = grant with { Every = every, AiRead = every is not null && declared.Rule.ReadByModel && aiRead }, Watch = watch };
+            sources[at] = declared with { Grant = scheduled, Watch = watch };
             await WriteRulesAsync(sources, cancellationToken).ConfigureAwait(false);
             return (ScheduleOutcome.Scheduled, sources[at]);
         }
@@ -406,6 +445,24 @@ public sealed partial class AppSources : IDisposable
     /// The next time after <paramref name="from"/>: the schedule, moved by up to a tenth either way by the source's
     /// name — the same for a source every time, so sources set to the same schedule do not all come due together.
     /// </summary>
+    /// <summary>When a schedule is next due after a reading at <paramref name="from"/>: the next local time of day it is set to, or one schedule later.</summary>
+    private DateTimeOffset NextAfter(string name, DateTimeOffset from, SourceGrant grant)
+    {
+        if (grant.AtMinute is not { } minute) return NextAfter(name, from, grant.Every!.Value);
+        var zone = _clock.LocalTimeZone;
+        var local = TimeZoneInfo.ConvertTime(from, zone);
+        var day = local.Date;
+        for (var i = 0; i < 3; i++, day = day.AddDays(1))
+        {
+            var wall = day.AddMinutes(minute);
+            if (zone.IsInvalidTime(wall)) wall = wall.AddHours(1);
+            var candidate = new DateTimeOffset(wall, zone.GetUtcOffset(wall));
+            if (candidate > from) return candidate;
+        }
+
+        return from + TimeSpan.FromDays(1);
+    }
+
     private static DateTimeOffset NextAfter(string name, DateTimeOffset from, TimeSpan every)
     {
         uint h = 2166136261;
@@ -464,6 +521,60 @@ public sealed partial class AppSources : IDisposable
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>
+    /// What the source's rows became since the person last looked: the latest reading against the last one they had seen (the first
+    /// reading kept, before they ever looked). <see langword="null"/> for no such source, or nothing new and nothing changed.
+    /// </summary>
+    public async Task<SourceChanges?> ChangesAsync(string name, CancellationToken cancellationToken = default)
+    {
+        if (await ReadingsAsync(name, cancellationToken).ConfigureAwait(false) is not [var first, .., var latest] readings) return null;
+        var seenAt = (await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(s => s.Name == name)?.SeenAt;
+        var since = seenAt is { } seen ? readings.LastOrDefault(r => r.ReadAt <= seen) ?? first : first;
+        if (ReferenceEquals(since, latest)) return null;
+        var changes = Compare(name, since, latest);
+        return changes.Count == 0 && changes.Removed == 0 ? null : changes;
+    }
+
+    /// <summary>The person has seen what changed, up to the latest reading. False for no such source.</summary>
+    public async Task<bool> SeenAsync(string name, CancellationToken cancellationToken = default)
+    {
+        if (!IsValidName(name)) return false;
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var sources = (await ReadRulesAsync(cancellationToken).ConfigureAwait(false)).ToList();
+            var at = sources.FindIndex(s => s.Name == name);
+            if (at < 0) return false;
+            sources[at] = sources[at] with { SeenAt = sources[at].LastReadAt ?? _clock.GetUtcNow() };
+            await WriteRulesAsync(sources, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>Compares two readings, telling rows apart by the value of their first column (the rule's first).</summary>
+    internal static SourceChanges Compare(string name, SourceReading before, SourceReading after)
+    {
+        static string KeyOf(IReadOnlyDictionary<string, string> row) => row.Values.FirstOrDefault() ?? "";
+        var old = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
+        foreach (var row in before.Rows) old.TryAdd(KeyOf(row), row);
+        var added = new List<IReadOnlyDictionary<string, string>>();
+        var changed = new List<SourceRowChange>();
+        var kept = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var row in after.Rows)
+        {
+            var key = KeyOf(row);
+            if (!kept.Add(key)) continue;
+            if (!old.TryGetValue(key, out var was)) added.Add(row);
+            else if (!was.OrderBy(p => p.Key, StringComparer.Ordinal).SequenceEqual(row.OrderBy(p => p.Key, StringComparer.Ordinal))) changed.Add(new SourceRowChange(was, row));
+        }
+
+        return new SourceChanges(name, before.ReadAt, after.ReadAt, added, changed, old.Keys.Count(k => !kept.Contains(k)));
     }
 
     /// <summary>

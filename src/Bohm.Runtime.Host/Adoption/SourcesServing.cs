@@ -144,6 +144,16 @@ internal static class SourcesServing
                         return;
                 }
 
+            case ("GET", ["changes"]):
+                await response.WriteAsJsonAsync(await ChangesOfAsync(sources, cancel).ConfigureAwait(false), SourcesHttpJson.Default.ListSourceChanges, cancellationToken: cancel).ConfigureAwait(false);
+                return;
+
+            case ("POST", ["seen"]):
+                foreach (var seen in await sources.ListAsync(cancel).ConfigureAwait(false))
+                    await sources.SeenAsync(seen.Name, cancel).ConfigureAwait(false);
+                response.StatusCode = StatusCodes.Status204NoContent;
+                return;
+
             case ("PUT", [var name, "schedule"]):
                 if (await ReadAsync(request, SourcesHttpJson.Default.ScheduleRequest, cancel).ConfigureAwait(false) is not { } schedule)
                 {
@@ -151,7 +161,19 @@ internal static class SourcesServing
                     return;
                 }
 
-                var (scheduled, scheduledSource) = await sources.ScheduleAsync(name, schedule.EveryMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null, schedule.AiRead == true, cancel).ConfigureAwait(false);
+                int? atMinute = null;
+                if (schedule.At is { } at)
+                {
+                    if (!TimeOnly.TryParseExact(at, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var time))
+                    {
+                        response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+
+                    atMinute = time.Hour * 60 + time.Minute;
+                }
+
+                var (scheduled, scheduledSource) = await sources.ScheduleAsync(name, schedule.EveryMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null, schedule.AiRead == true, atMinute, cancel).ConfigureAwait(false);
                 switch (scheduled)
                 {
                     case ScheduleOutcome.Scheduled:
@@ -233,7 +255,19 @@ internal static class SourcesServing
     internal sealed record ScheduledReadingView(bool Changed, ReadingView Reading);
 
     /// <summary>How often the person wants a source read on its own, in minutes; <see langword="null"/> stops it.</summary>
-    internal sealed record ScheduleRequest(int? EveryMinutes, bool? AiRead = null);
+    internal sealed record ScheduleRequest(int? EveryMinutes, bool? AiRead = null, string? At = null);
+
+    /// <summary>What changed in each of the application's sources since the person last looked, leaving out sources with nothing to tell.</summary>
+    public static async Task<List<SourceChanges>> ChangesOfAsync(AppSources sources, CancellationToken cancel)
+    {
+        var changes = new List<SourceChanges>();
+        foreach (var source in await sources.ListAsync(cancel).ConfigureAwait(false))
+            if (await sources.ChangesAsync(source.Name, cancel).ConfigureAwait(false) is { } changed) changes.Add(changed);
+        return changes;
+    }
+
+    /// <summary>An application with something new or changed in what it reads: how many rows are new, how many changed.</summary>
+    internal sealed record AppChanges(string App, int Added, int Changed);
 
     /// <summary>A scheduled reading that failed: how, why, and the wait the site asked for, if any.</summary>
     internal sealed record FailureRequest(SourceFailure? Kind, string? Reason, int? RetryAfterSeconds);
@@ -254,4 +288,6 @@ internal static class SourcesServing
 [JsonSerializable(typeof(SourcesServing.ScheduleRequest))]
 [JsonSerializable(typeof(SourcesServing.FailureRequest))]
 [JsonSerializable(typeof(List<SourcesServing.DueSource>))]
+[JsonSerializable(typeof(List<SourceChanges>))]
+[JsonSerializable(typeof(List<SourcesServing.AppChanges>))]
 internal sealed partial class SourcesHttpJson : JsonSerializerContext;
