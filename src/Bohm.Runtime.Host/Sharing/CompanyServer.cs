@@ -27,7 +27,7 @@ namespace Bohm.Runtime.Host.Sharing;
 /// </list>
 /// Requests that change something must carry <c>X-Bohm-Request: 1</c>, which a page on another origin cannot send without asking.
 /// </summary>
-internal sealed class CompanyServer : IDisposable
+internal sealed partial class CompanyServer : IDisposable, IAsyncDisposable
 {
     private const string AdminCookie = "bohm-admin";
     private const string Policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -36,6 +36,7 @@ internal sealed class CompanyServer : IDisposable
 
     private readonly CompanyServerOptions _options;
     private readonly CompanyServerState _state;
+    private readonly string _dataRoot;
     private readonly string _adminToken;
     private readonly ConcurrentDictionary<string, DateTimeOffset> _adminSessions = new();
     private readonly ConcurrentDictionary<string, List<DateTimeOffset>> _failures = new();
@@ -43,6 +44,7 @@ internal sealed class CompanyServer : IDisposable
     public CompanyServer(RuntimeHostOptions options)
     {
         _options = options.Server ?? throw new InvalidOperationException("Not a company server.");
+        _dataRoot = options.DataRoot;
         _state = new CompanyServerState(options.DataRoot, _options.Time);
         _adminToken = _state.AdminToken();
     }
@@ -76,11 +78,13 @@ internal sealed class CompanyServer : IDisposable
 
         var path = request.Path.Value ?? "/";
         var changes = !HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method);
-        if (changes && request.Headers["X-Bohm-Request"] != "1")
+        if (changes && request.Headers["X-Bohm-Request"] != "1" && !IsPreflight(request, path))
         {
             response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
+
+        if (await HandleAppsAsync(context, path, cancel).ConfigureAwait(false)) return;
 
         switch (request.Method, path)
         {
@@ -237,17 +241,29 @@ internal sealed class CompanyServer : IDisposable
         lock (times) times.Add(_options.Time.GetUtcNow());
     }
 
-    private static async Task WriteResourceAsync(HttpResponse response, string name, string type, CancellationToken cancel)
+    private static async Task WriteResourceAsync(HttpResponse response, string name, string type, CancellationToken cancel, string policy = Policy)
     {
         await using var stream = typeof(CompanyServer).Assembly.GetManifestResourceStream("Bohm.Runtime.Host.Sharing." + name)
             ?? throw new InvalidOperationException($"{name} is not built in.");
         response.ContentType = type;
         response.ContentLength = stream.Length;
-        response.Headers.ContentSecurityPolicy = Policy;
+        response.Headers.ContentSecurityPolicy = policy;
         if (HttpMethods.IsGet(response.HttpContext.Request.Method)) await stream.CopyToAsync(response.Body, cancel).ConfigureAwait(false);
     }
 
-    public void Dispose() => _state.Dispose();
+    public void Dispose()
+    {
+        _state.Dispose();
+        _apps?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        _apps = null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _state.Dispose();
+        if (_apps is { } apps) await apps.DisposeAsync().ConfigureAwait(false);
+        _apps = null;
+    }
 
     internal sealed record SessionRequest(string? Token);
 

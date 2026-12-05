@@ -31,6 +31,9 @@
     <EmbeddedResource Include="Adoption\shim.js" LogicalName="Bohm.Runtime.Host.shim.js" />
     <EmbeddedResource Include="Sharing\server-admin.html" LogicalName="Bohm.Runtime.Host.Sharing.server-admin.html" />
     <EmbeddedResource Include="Sharing\server-admin.js" LogicalName="Bohm.Runtime.Host.Sharing.server-admin.js" />
+    <EmbeddedResource Include="Sharing\server-app.html" LogicalName="Bohm.Runtime.Host.Sharing.server-app.html" />
+    <EmbeddedResource Include="Sharing\server-app.js" LogicalName="Bohm.Runtime.Host.Sharing.server-app.js" />
+    <EmbeddedResource Include="Sharing\records.js" LogicalName="Bohm.Runtime.Host.Sharing.records.js" />
   </ItemGroup>
 
   <ItemGroup>

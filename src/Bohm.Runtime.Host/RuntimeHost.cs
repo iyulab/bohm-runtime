@@ -267,6 +267,10 @@ public static class RuntimeHost
         builder.Services.AddSingleton<Sharing.CompanyServerClient>();
         builder.Services.AddHttpClient(Sharing.CompanyServerClient.ClientName, client => client.Timeout = TimeSpan.FromSeconds(5))
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
+        // Records pass through to a company server while a reader there waits up to 25 seconds for news.
+        builder.Services.AddHttpClient(Sharing.RemoteRecordStore.ClientName, client => client.Timeout = TimeSpan.FromSeconds(40))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
+        builder.Services.AddSingleton<Sharing.RecordStores>();
         if (options.Server is not null) builder.Services.AddSingleton<Sharing.CompanyServer>();
         // Every endpoint needs a registered caller unless it is named open; the shell is the only one.
         var callers = new LoopbackCredentials();

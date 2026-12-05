@@ -1072,6 +1072,20 @@ public sealed partial class AdoptionCatalog
 
     private string AppDirectory(string id) => Path.Combine(_root, id);
 
+    /// <summary>Where application <paramref name="id"/> keeps its records, one by one (<see cref="Sharing.RecordLedger"/>) — absent until it has some.</summary>
+    public string RecordsDirectory(string id)
+    {
+        RequireValidId(id);
+        return Path.Combine(AppDirectory(id), "records");
+    }
+
+    /// <summary>Where application <paramref name="id"/> notes the company server it is shared on, when it is.</summary>
+    public string SharingFile(string id)
+    {
+        RequireValidId(id);
+        return Path.Combine(AppDirectory(id), "sharing.json");
+    }
+
     /// <summary>
     /// Removes a working folder once the operation it served has finished — best effort: a file held open for a
     /// moment (a scanner reading what was just written) must not turn a finished operation into a failure. A

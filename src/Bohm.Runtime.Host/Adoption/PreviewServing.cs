@@ -62,6 +62,12 @@ internal static class PreviewServing
             return;
         }
 
+        if (path == Sharing.RecordsEndpoint.Path)
+        {
+            await PreviewRecordsAsync(context, app).ConfigureAwait(false);
+            return;
+        }
+
         if (path == AdoptedAppServing.ProblemsPath)
         {
             if (await context.RequestServices.GetRequiredService<ProblemReports>().ReceiveAsync(context).ConfigureAwait(false) is { } problem)
@@ -112,12 +118,79 @@ internal static class PreviewServing
         // One that pages can be sent to gets a session, as an application's page does — what lets its own page, and no
         // other, call a model once a page has arrived, and write to the store kept with it.
         var page = preview.Pages is null ? new ChannelPage("preview", channel.Script("preview", items)) : channel.Open(context, preview.Scope, items);
-        var (body, charset) = AdoptedAppServing.Inject(context, preview.Html, page, app, preview.AppId ?? "preview");
+        var records = AdoptedAppServing.UsesRecords(preview.Html)
+            ? Sharing.RecordsEndpoint.Script(Sharing.RecordsEndpoint.Path, new Dictionary<string, string> { [AdoptedAppServing.RequestHeader] = "1" }, "same-origin",
+                page.Tab, Sharing.RecordStores.Me, await PreviewSeedAsync(context, app).ConfigureAwait(false))
+            : null;
+        var (body, charset) = AdoptedAppServing.Inject(context, preview.Html, page, app, preview.AppId ?? "preview", records);
         response.Headers.CacheControl = "no-store";
         response.ContentType = $"text/html; charset={charset}";
         response.ContentLength = body.Length;
         if (HttpMethods.IsGet(request.Method))
             await response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The records a preview starts with: the application's own, or — for an application that keeps its lists whole, looked at
+    /// in the version that keeps them record by record — those lists as records, as taking the version in would make them.
+    /// </summary>
+    private static async Task<Bohm.Runtime.Sharing.RecordPage> PreviewSeedAsync(HttpContext context, OpenApp? app)
+    {
+        var time = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+        if (app is null) return new Bohm.Runtime.Sharing.RecordPage(0, []);
+        if (app.Records.HasLedger) return await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
+        return Bohm.Runtime.Sharing.RecordLists.AsPage(Bohm.Runtime.Sharing.RecordLists.Find(app.Storage.GetItems()), Sharing.RecordStores.Me, time.GetUtcNow());
+    }
+
+    /// <summary>
+    /// The records channel of a preview: it reads what it was given, and a write is answered as kept without being kept — a
+    /// look at a version changes no data, as the preview's storage writes are dropped.
+    /// </summary>
+    private static async Task PreviewRecordsAsync(HttpContext context, OpenApp? app)
+    {
+        var request = context.Request;
+        var response = context.Response;
+        if (request.Headers[AdoptedAppServing.RequestHeader] != "1")
+        {
+            response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        response.ContentType = "application/json; charset=utf-8";
+        if (HttpMethods.IsGet(request.Method))
+        {
+            var since = long.TryParse(request.Query["since"], out var s) ? s : 0;
+            var seed = await PreviewSeedAsync(context, app).ConfigureAwait(false);
+            if (since > 0)
+            {
+                // Nothing changes under a preview: the page is kept waiting, as for a ledger nobody writes.
+                try
+                {
+                    await Task.Delay(Sharing.RecordsEndpoint.MaxWait, context.RequestAborted).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                seed = new Bohm.Runtime.Sharing.RecordPage(since, []);
+            }
+
+            await response.WriteAsync(Sharing.RecordsEndpoint.PageJson(seed).ToJsonString(), context.RequestAborted).ConfigureAwait(false);
+            return;
+        }
+
+        if (await Sharing.RecordsEndpoint.ReadWriteAsync(request, context.RequestAborted).ConfigureAwait(false) is not { } write)
+        {
+            response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var at = (context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow();
+        var rev = 1_000_000L;
+        var applied = write.Ops.Select(o => new Bohm.Runtime.Sharing.RecordState(o.Collection, o.Id, ++rev, rev, at, Sharing.RecordStores.Me, o.Value)).ToList();
+        var result = new Bohm.Runtime.Sharing.RecordWriteResult(rev, write.Ops.Count == 0 ? 0 : write.Ops.Max(o => o.N), applied, []);
+        await response.WriteAsync(Sharing.RecordsEndpoint.ResultJson(result).ToJsonString(), context.RequestAborted).ConfigureAwait(false);
     }
 
     /// <summary>

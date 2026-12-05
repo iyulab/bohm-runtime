@@ -1,0 +1,274 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Bohm.Runtime.Host;
+using Bohm.Runtime.Host.Sharing;
+using Bohm.Runtime.Sharing;
+using Bohm.Runtime.Tests.Sharing;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Bohm.Runtime.Tests.Host;
+
+/// <summary>
+/// An application shared from a desktop on its company server, end to end over HTTP: the person who shares it keeps using it on
+/// their computer, an invited colleague opens it from a link in a browser, and both write the same records.
+/// </summary>
+public sealed partial class AppSharingTests
+{
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    private const string RecordsApp = """
+        <!doctype html><html><head><meta charset="utf-8"><title>대출 장부</title></head>
+        <body><ul id="list"></ul><script>bohmRecords.subscribe("loans", function () {});</script></body></html>
+        """;
+
+    private const string ListApp = """
+        <!doctype html><html><head><meta charset="utf-8"><title>대출 장부</title></head>
+        <body><script>var loans = JSON.parse(localStorage.getItem("loans") || "[]");</script></body></html>
+        """;
+
+    private static Task<RunningHost> StartServerAsync() =>
+        RunningHost.StartAsync(configure: o => o with
+        {
+            Server = new CompanyServerOptions { Port = 0, Address = IPAddress.Loopback, Name = "Test server", Time = TimeProvider.System },
+        });
+
+    private static HttpClient NetworkClient(RunningHost server) =>
+        new(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { BaseAddress = new Uri($"http://127.0.0.1:{server.NetworkPort}/") };
+
+    private static async Task ConnectAsync(RunningHost server, RunningHost desktop, string name)
+    {
+        var company = server.Services.GetRequiredService<CompanyServer>();
+        using var network = NetworkClient(server);
+        using var session = new HttpRequestMessage(HttpMethod.Post, "/__share/v1/admin/session") { Content = JsonContent.Create(new { token = company.AdminToken }) };
+        session.Headers.Add("X-Bohm-Request", "1");
+        using var opened = await network.SendAsync(session, Cancel);
+        var cookie = opened.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+        using var admin = new HttpRequestMessage(HttpMethod.Get, "/__share/v1/admin");
+        admin.Headers.Add("Cookie", cookie);
+        using var view = await network.SendAsync(admin, Cancel);
+        var code = JsonDocument.Parse(await view.Content.ReadAsStringAsync(Cancel)).RootElement.GetProperty("code").GetString();
+
+        using var control = desktop.ControlClient();
+        using var connected = await control.PostAsync("/__control/sharing/server",
+            new StringContent(JsonSerializer.Serialize(new { connection = $"{code} http://127.0.0.1:{server.NetworkPort}", name }), Encoding.UTF8, "application/json"), Cancel);
+        Assert.Equal(HttpStatusCode.OK, connected.StatusCode);
+    }
+
+    private static async Task<(HttpStatusCode Status, JsonObject Body)> ControlAsync(RunningHost desktop, HttpMethod method, string path, object? body = null)
+    {
+        using var control = desktop.ControlClient();
+        using var request = new HttpRequestMessage(method, path);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        using var response = await control.SendAsync(request, Cancel);
+        var text = await response.Content.ReadAsStringAsync(Cancel);
+        return (response.StatusCode, text.Length == 0 ? [] : (JsonObject)JsonNode.Parse(text)!);
+    }
+
+    /// <summary>The page's records as the desktop gives them to its own page: read and write on the app's origin.</summary>
+    private static async Task<JsonObject> DesktopRecordsAsync(RunningHost desktop, string appId, HttpMethod method, JsonObject? body = null, string query = "?since=0&wait=0")
+    {
+        using var client = desktop.ClientForApp(appId);
+        using var request = new HttpRequestMessage(method, "/__bohm/records" + (method == HttpMethod.Get ? query : ""));
+        request.Headers.Add("X-Bohm-Request", "1");
+        if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+        using var response = await client.SendAsync(request, Cancel);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (JsonObject)JsonNode.Parse(await response.Content.ReadAsStringAsync(Cancel))!;
+    }
+
+    private static JsonObject Write(string tab, long n, string id, long @base, string title, string who) => new()
+    {
+        ["tab"] = tab,
+        ["ops"] = new JsonArray(new JsonObject { ["n"] = n, ["c"] = "loans", ["id"] = id, ["base"] = @base, ["v"] = new JsonObject { ["title"] = title, ["who"] = who } }),
+    };
+
+    [Fact]
+    public async Task A_shared_application_opens_from_the_link_and_both_people_write_the_same_records()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+
+        // Before sharing, the records are kept on this computer.
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("t1", 1, "r1", 0, "데미안", "이영희"));
+        Assert.Equal("ready", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body["state"]);
+
+        var (sharedStatus, shared) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        Assert.Equal(HttpStatusCode.OK, sharedStatus);
+        Assert.Equal("shared", (string?)shared["state"]);
+        var (_, invited) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "한현우" });
+        var link = (string)invited["invited"]!["link"]!;
+        var match = LinkShape().Match(link);
+        Assert.True(match.Success, link);
+        var (slug, key) = (match.Groups["slug"].Value, match.Groups["key"].Value);
+        Assert.DoesNotContain("대출", link, StringComparison.Ordinal);
+
+        // The colleague's browser: the wrapper names nothing, the key opens who they are and a one-time ticket.
+        using var browser = NetworkClient(server);
+        var wrapper = await browser.GetStringAsync($"/a/{slug}/", Cancel);
+        Assert.DoesNotContain("대출", wrapper, StringComparison.Ordinal);
+        using var me = new HttpRequestMessage(HttpMethod.Get, $"/__share/v1/apps/{slug}/me");
+        me.Headers.Add("X-Bohm-Key", key);
+        using var meAnswer = await browser.SendAsync(me, Cancel);
+        var who = (JsonObject)JsonNode.Parse(await meAnswer.Content.ReadAsStringAsync(Cancel))!;
+        Assert.Equal(("대출 장부", "박지민", "한현우"), ((string?)who["title"], (string?)who["inviter"], (string?)who["me"]));
+
+        using var pageResponse = await browser.GetAsync($"/a/{slug}/app?t={who["ticket"]}", Cancel);
+        Assert.Equal(HttpStatusCode.OK, pageResponse.StatusCode);
+        Assert.Contains("sandbox allow-scripts", pageResponse.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+        var page = await pageResponse.Content.ReadAsStringAsync(Cancel);
+        Assert.Contains("\\uB370\\uBBF8\\uC548", page, StringComparison.Ordinal); // 데미안, the record the sharer had, given to the page
+        using var again = await browser.GetAsync($"/a/{slug}/app?t={who["ticket"]}", Cancel);
+        Assert.Equal(HttpStatusCode.Forbidden, again.StatusCode);
+
+        // The colleague writes as a sandboxed page does: from the origin "null", with the key.
+        using var colleagueWrite = new HttpRequestMessage(HttpMethod.Post, $"/__share/v1/apps/{slug}/records")
+        {
+            Content = new StringContent(Write("p1", 1, "r2", 0, "모모", "한현우").ToJsonString(), Encoding.UTF8, "application/json"),
+        };
+        colleagueWrite.Headers.Add("X-Bohm-Key", key);
+        colleagueWrite.Headers.Add("X-Bohm-Request", "1");
+        colleagueWrite.Headers.Add("Origin", "null");
+        using var written = await browser.SendAsync(colleagueWrite, Cancel);
+        Assert.Equal(HttpStatusCode.OK, written.StatusCode);
+        Assert.Equal("null", written.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        // The sharer's own page, on their computer, now reads the server: both records, each with its author.
+        var both = await DesktopRecordsAsync(desktop, appId, HttpMethod.Get);
+        var byId = ((JsonArray)both["changes"]!).OfType<JsonObject>().ToDictionary(r => (string)r["id"]!, r => (string)r["by"]!);
+        Assert.Equal("박지민", byId["r1"]);
+        Assert.Equal("한현우", byId["r2"]);
+
+        // And the sharer sees the colleague looking.
+        var view = (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body;
+        Assert.True((bool)view["people"]![0]!["viewing"]!);
+    }
+
+    [Fact]
+    public async Task A_key_that_was_not_given_opens_nothing_and_says_nothing()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        var link = (string)(await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "한현우" })).Body["invited"]!["link"]!;
+        var slug = LinkShape().Match(link).Groups["slug"].Value;
+
+        using var browser = NetworkClient(server);
+        foreach (var path in new[] { $"/__share/v1/apps/{slug}/me", "/__share/v1/apps/abcdefghjk/me", $"/__share/v1/apps/{slug}/records" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            request.Headers.Add("X-Bohm-Key", "not-a-key-that-was-given");
+            using var refused = await browser.SendAsync(request, Cancel);
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        }
+
+        using var noTicket = await browser.GetAsync($"/a/{slug}/app?t=made-up", Cancel);
+        Assert.Equal(HttpStatusCode.Forbidden, noTicket.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_application_that_keeps_a_list_whole_is_not_shared_until_it_keeps_records_and_then_its_list_comes_in()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(ListApp);
+        var page = await desktop.LoadAsync(appId);
+        using (await desktop.PostStorageAsync(appId, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"title\":\"어린 왕자\"},{\"title\":\"코스모스\"}]"}]}""")) { }
+
+        var (status, needs) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Equal("needs-records", (string?)needs["state"]);
+        Assert.Equal("loans", (string?)needs["lists"]![0]);
+
+        // The version that keeps them record by record is taken in: the list comes in as records, the key stays.
+        using var control = desktop.ControlClient();
+        using var revised = await control.PostAsync($"/__control/apps/{appId}/revisions", new ByteArrayContent(Encoding.UTF8.GetBytes(RecordsApp)), Cancel);
+        Assert.Equal(HttpStatusCode.Created, revised.StatusCode);
+        var records = await DesktopRecordsAsync(desktop, appId, HttpMethod.Get);
+        Assert.Equal(["어린 왕자", "코스모스"], ((JsonArray)records["changes"]!).Select(r => (string?)r!["v"]!["title"]));
+        Assert.Equal("ready", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body["state"]);
+    }
+
+    [GeneratedRegex(@"/a/(?<slug>[a-z0-9]+)/#k=(?<key>[a-z0-9]+)$")]
+    private static partial Regex LinkShape();
+}
+
+/// <summary>The records contract, for a company server reached the way a desktop reaches it.</summary>
+public sealed class CompanyServerRecordsTests : RecordStoreContract, IAsyncDisposable
+{
+    private RunningHost? _server;
+
+    protected override string FirstAuthor => "박지민";
+
+    protected override string SecondAuthor => "한현우";
+
+    protected override async Task<(IRecordStore First, IRecordStore Second)> OpenAsync()
+    {
+        _server = await RunningHost.StartAsync(configure: o => o with
+        {
+            Server = new CompanyServerOptions { Port = 0, Address = IPAddress.Loopback, Name = "Test server", Time = TimeProvider.System },
+        });
+        var company = _server.Services.GetRequiredService<CompanyServer>();
+        var code = await company.State.CurrentCodeAsync(renew: false, TestContext.Current.CancellationToken);
+        var (_, token) = (await company.State.PairAsync(code.Code, FirstAuthor, TestContext.Current.CancellationToken))!.Value;
+        var address = $"http://127.0.0.1:{_server.NetworkPort}";
+        var clients = _server.Services.GetRequiredService<IHttpClientFactory>();
+
+        // The first person shares an empty application; the second is invited.
+        using var http = new HttpClient { BaseAddress = new Uri(address) };
+        using var share = new HttpRequestMessage(HttpMethod.Post, "/__share/v1/apps") { Content = JsonContent.Create(new { title = "장부", html = "<p>x</p>" }) };
+        share.Headers.Authorization = new("Bearer", token);
+        share.Headers.Add("X-Bohm-Request", "1");
+        using var shared = await http.SendAsync(share, TestContext.Current.CancellationToken);
+        var slug = (string)JsonNode.Parse(await shared.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["slug"]!;
+        using var invite = new HttpRequestMessage(HttpMethod.Post, $"/__share/v1/apps/{slug}/people") { Content = JsonContent.Create(new { name = SecondAuthor }) };
+        invite.Headers.Authorization = new("Bearer", token);
+        invite.Headers.Add("X-Bohm-Request", "1");
+        using var invited = await http.SendAsync(invite, TestContext.Current.CancellationToken);
+        var key = (string)JsonNode.Parse(await invited.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["key"]!;
+
+        return (new RemoteRecordStore(clients, address, token, slug), new KeyedRecordStore(address, slug, key));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_server is not null) await _server.DisposeAsync();
+    }
+
+    /// <summary>An invited person's page, calling with its key as the sandboxed page does.</summary>
+    private sealed class KeyedRecordStore(string address, string slug, string key) : IRecordStore
+    {
+        private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(40) };
+
+        public async Task<RecordPage> ReadAsync(long since, TimeSpan wait, CancellationToken cancel = default)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{address}/__share/v1/apps/{slug}/records?since={since}&wait={(int)wait.TotalSeconds}");
+            request.Headers.Add("X-Bohm-Key", key);
+            using var response = await Http.SendAsync(request, cancel);
+            response.EnsureSuccessStatusCode();
+            return RecordsEndpoint.ParsePage((JsonObject)JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel))!);
+        }
+
+        public async Task<RecordWriteResult> WriteAsync(RecordWrite write, CancellationToken cancel = default)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, $"{address}/__share/v1/apps/{slug}/records")
+            {
+                Content = new StringContent(RecordsEndpoint.WriteJson(write).ToJsonString(), Encoding.UTF8, "application/json"),
+            };
+            request.Headers.Add("X-Bohm-Key", key);
+            request.Headers.Add("X-Bohm-Request", "1");
+            using var response = await Http.SendAsync(request, cancel);
+            response.EnsureSuccessStatusCode();
+            return RecordsEndpoint.ParseResult((JsonObject)JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel))!);
+        }
+    }
+}

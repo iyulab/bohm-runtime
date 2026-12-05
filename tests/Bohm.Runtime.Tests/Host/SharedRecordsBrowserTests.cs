@@ -1,0 +1,162 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Bohm.Runtime.Host;
+using Bohm.Runtime.Host.Sharing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Playwright;
+
+namespace Bohm.Runtime.Tests.Host;
+
+/// <summary>
+/// The records channel (<c>window.bohmRecords</c>) in a real Chromium-family browser: two pages of one application on this
+/// computer, and an application shared on a company server opened by a colleague from the link — the wrapper page, the
+/// sandboxed frame and the key carried in the address's fragment. Skipped where no such browser is installed.
+/// </summary>
+[Collection("browser")]
+public sealed class SharedRecordsBrowserTests : IAsyncLifetime
+{
+    private const string LoansApp = """
+        <!doctype html>
+        <html><head><meta charset="utf-8"><title>대출 장부</title></head>
+        <body>
+          <input id="title"><button id="add">추가</button>
+          <ul id="list"></ul>
+          <script>
+            const render = (rows) => {
+              document.getElementById('list').innerHTML = rows.map(r => '<li>' + r.title + ' · ' + r._changedBy + '</li>').join('');
+            };
+            document.getElementById('add').onclick = () => {
+              bohmRecords.put('loans', { title: document.getElementById('title').value });
+              document.getElementById('title').value = '';
+            };
+            bohmRecords.subscribe('loans', render);
+            render(bohmRecords.list('loans'));
+          </script>
+        </body></html>
+        """;
+
+    private const string NoBrowser = "No Chromium browser is installed (Microsoft Edge, Google Chrome or Playwright's Chromium).";
+
+    private RunningHost _desktop = null!;
+    private IPlaywright _playwright = null!;
+    private IBrowser? _browser;
+
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        _desktop = await RunningHost.StartAsync();
+        _playwright = await Playwright.CreateAsync();
+        foreach (var channel in new[] { "msedge", "chrome", null })
+        {
+            try
+            {
+                _browser = await _playwright.Chromium.LaunchAsync(new() { Channel = channel });
+                break;
+            }
+            catch (PlaywrightException)
+            {
+                _browser = null;
+            }
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_browser is not null) await _browser.DisposeAsync();
+        _playwright.Dispose();
+        await _desktop.DisposeAsync();
+    }
+
+    private async Task<IPage> OpenAsync(string appId)
+    {
+        var page = await _browser!.NewPageAsync();
+        await page.GotoAsync($"http://{appId}.localhost:{_desktop.Port}/");
+        return page;
+    }
+
+    private static async Task AddAsync(IFrame frame, string title)
+    {
+        await frame.FillAsync("#title", title);
+        await frame.ClickAsync("#add");
+    }
+
+    private static Task ShowsAsync(ILocator list, params string[] rows) =>
+        Assertions.Expect(list.Locator("li")).ToHaveTextAsync(rows, new() { Timeout = 15000 });
+
+    [Fact]
+    public async Task Two_pages_of_one_application_see_each_others_records_and_keep_them_across_a_reload()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var id = await _desktop.AdoptAsync(LoansApp);
+        var first = await OpenAsync(id);
+        var second = await OpenAsync(id);
+
+        await AddAsync(first.MainFrame, "데미안");
+        await AddAsync(second.MainFrame, "모모");
+        await ShowsAsync(first.Locator("#list"), "데미안 · 나", "모모 · 나");
+        await ShowsAsync(second.Locator("#list"), "데미안 · 나", "모모 · 나");
+        await first.WaitForFunctionAsync("bohmRecords.unsaved() === 0");
+
+        await first.ReloadAsync();
+        await ShowsAsync(first.Locator("#list"), "데미안 · 나", "모모 · 나");
+    }
+
+    [Fact]
+    public async Task A_colleague_opens_the_link_and_both_people_see_what_the_other_adds()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        await using var server = await RunningHost.StartAsync(configure: o => o with
+        {
+            Server = new CompanyServerOptions { Port = 0, Address = IPAddress.Loopback, Name = "Test server", Time = TimeProvider.System },
+        });
+        var company = server.Services.GetRequiredService<CompanyServer>();
+        var code = await company.State.CurrentCodeAsync(renew: false, Cancel);
+        using (var control = _desktop.ControlClient())
+        using (await control.PostAsync("/__control/sharing/server",
+            new StringContent(JsonSerializer.Serialize(new { connection = $"{code.Code} http://127.0.0.1:{server.NetworkPort}", name = "박지민" }), Encoding.UTF8, "application/json"), Cancel)) { }
+
+        var id = await _desktop.AdoptAsync(LoansApp);
+        var mine = await OpenAsync(id);
+        await AddAsync(mine.MainFrame, "데미안");
+        await mine.WaitForFunctionAsync("bohmRecords.unsaved() === 0");
+        await mine.CloseAsync();
+
+        string link;
+        using (var control = _desktop.ControlClient())
+        {
+            using (await control.PostAsync($"/__control/apps/{id}/sharing", null, Cancel)) { }
+            using var invited = await control.PostAsync($"/__control/apps/{id}/sharing/people", JsonContent.Create(new { name = "한현우" }), Cancel);
+            link = (string)JsonNode.Parse(await invited.Content.ReadAsStringAsync(Cancel))!["invited"]!["link"]!;
+        }
+
+        // The colleague's browser, in a context of its own (another person's computer).
+        await using var colleagueContext = await _browser!.NewContextAsync(new() { Locale = "ko-KR" });
+        var colleague = await colleagueContext.NewPageAsync();
+        await colleague.GotoAsync(link);
+        await Assertions.Expect(colleague.Locator("#about")).ToContainTextAsync("박지민 님이 함께 쓰자고 했습니다");
+        await Assertions.Expect(colleague.Locator("#who")).ToContainTextAsync("한현우");
+        Assert.DoesNotContain("#k=", colleague.Url, StringComparison.Ordinal);
+        var app = colleague.FrameLocator("#frame");
+        await ShowsAsync(app.Locator("#list"), "데미안 · 박지민");
+
+        // The sandboxed frame has no origin of its own: nothing it keeps reaches the server's own storage.
+        var frame = colleague.Frames.Single(f => f.Url.Contains("/app?t=", StringComparison.Ordinal));
+        Assert.Equal("null", await frame.EvaluateAsync<string>("self.origin"));
+
+        // The sharer's page on their computer and the colleague's page write to the same records.
+        mine = await OpenAsync(id);
+        await ShowsAsync(mine.Locator("#list"), "데미안 · 박지민");
+        await AddAsync(frame, "모모");
+        await ShowsAsync(mine.Locator("#list"), "데미안 · 박지민", "모모 · 한현우");
+        await AddAsync(mine.MainFrame, "코스모스");
+        await ShowsAsync(app.Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민");
+
+        // A reload of the link (the key is kept by the browser now) opens it again.
+        await colleague.ReloadAsync();
+        await ShowsAsync(colleague.FrameLocator("#frame").Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민");
+    }
+}

@@ -85,6 +85,9 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
         }
     }
 
+    /// <summary>The connection kept on this computer — address, token and the person's name — without asking the server.</summary>
+    internal Task<Stored?> ConnectionAsync(CancellationToken cancel) => ReadAsync(_path, cancel);
+
     /// <summary>Where the connection stands now: the server is asked, briefly.</summary>
     public async Task<View> ViewAsync(CancellationToken cancel)
     {

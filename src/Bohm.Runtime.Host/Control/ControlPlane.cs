@@ -248,6 +248,10 @@ internal static partial class ControlPlane
                 await WriteAsync(response, View(result, port, canRevert: false), cancel).ConfigureAwait(false);
                 break;
 
+            case (_, ["apps", var sharedId, "sharing", .. var sharingRest]):
+                await Sharing.AppSharing.HandleAsync(context, sharedId, sharingRest).ConfigureAwait(false);
+                break;
+
             case (_, ["sharing", "server"]):
                 await context.RequestServices.GetRequiredService<Sharing.CompanyServerClient>().HandleAsync(context).ConfigureAwait(false);
                 break;
@@ -404,8 +408,12 @@ internal static partial class ControlPlane
                 var revisedPath = OriginalPath(request);
                 var revisedFor = Escaped(request, RequestHeader);
                 var revisedBy = Escaped(request, ModelHeader);
-                await ChangeRevisionAsync(context, revisedId, StatusCodes.Status201Created,
-                    storage => catalog.ReviseAsync(revisedId, revisedHtml, revisedPath, storage, revisedFor, revisedBy, cancellationToken: cancel), app => app.Usage.RecordRevision(reverted: false)).ConfigureAwait(false);
+                await ChangeRevisionAsync(context, revisedId, StatusCodes.Status201Created, async storage =>
+                    {
+                        var revised = await catalog.ReviseAsync(revisedId, revisedHtml, revisedPath, storage, revisedFor, revisedBy, cancellationToken: cancel).ConfigureAwait(false);
+                        await Sharing.RecordMigration.IntoRecordsAsync(context, revisedId, revisedHtml, storage, cancel).ConfigureAwait(false);
+                        return revised;
+                    }, app => app.Usage.RecordRevision(reverted: false)).ConfigureAwait(false);
                 break;
 
             case ("POST", ["apps", var restoredId, "revisions", var restoreTo, "restore"]):

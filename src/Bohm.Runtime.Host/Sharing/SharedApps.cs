@@ -1,0 +1,172 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Bohm.Runtime.Sharing;
+
+namespace Bohm.Runtime.Host.Sharing;
+
+/// <summary>
+/// The applications people shared on this company server, under <c>sharing/apps/&lt;name&gt;/</c> of the data root: the code as it
+/// was sent (<c>index.html</c>), who shared it and whom they invited (<c>app.json</c> — each invitation's key kept as its SHA-256
+/// only) and the records (<c>records/</c>, a <see cref="RecordLedger"/>). An application's name on this server is a random one,
+/// so an address says nothing about what is behind it.
+/// </summary>
+internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDisposable
+{
+    /// <summary>How long a ticket to load an application's page stays good.</summary>
+    public static readonly TimeSpan TicketLifetime = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long after a page last asked for news its person still counts as looking.</summary>
+    public static readonly TimeSpan ViewingWindow = TimeSpan.FromSeconds(40);
+
+    private const string Alphabet = "abcdefghjkmnpqrstvwxyz23456789";
+
+    private readonly string _folder = Path.Combine(dataRoot, "sharing", "apps");
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ConcurrentDictionary<string, Lazy<Task<RecordLedger>>> _ledgers = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Slug, string Invite, DateTimeOffset Expires)> _tickets = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _seen = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Keeps a new shared application — <paramref name="html"/>, with <paramref name="records"/> as its first records, written by
+    /// the person who shares it — and answers its name on this server.
+    /// </summary>
+    public async Task<SharedApp> CreateAsync(string title, byte[] html, string ownerDevice, string ownerName, int revision,
+        IReadOnlyDictionary<string, IReadOnlyList<JsonObject>> records, CancellationToken cancel)
+    {
+        string slug;
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            do slug = NewName(10);
+            while (Directory.Exists(Path.Combine(_folder, slug)));
+            Directory.CreateDirectory(Path.Combine(_folder, slug));
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        var app = new SharedApp(slug, title, ownerDevice, ownerName, time.GetUtcNow(), revision, []);
+        await LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(HtmlPath(slug), html, cancel).ConfigureAwait(false);
+        var ledger = await LedgerAsync(slug).ConfigureAwait(false);
+        foreach (var (collection, rows) in records)
+            await ledger.ImportAsync(collection, rows, ownerName, cancel).ConfigureAwait(false);
+        await SaveAsync(app, cancel).ConfigureAwait(false);
+        return app;
+    }
+
+    public async Task<SharedApp?> GetAsync(string slug, CancellationToken cancel)
+    {
+        if (!IsName(slug) || !File.Exists(MetaPath(slug))) return null;
+        try
+        {
+            await using var file = File.OpenRead(MetaPath(slug));
+            return await JsonSerializer.DeserializeAsync(file, SharingJson.Default.SharedApp, cancel).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public Task<byte[]> HtmlAsync(string slug, CancellationToken cancel) => File.ReadAllBytesAsync(HtmlPath(slug), cancel);
+
+    /// <summary>The one open ledger of <paramref name="slug"/>'s records.</summary>
+    public Task<RecordLedger> LedgerAsync(string slug)
+    {
+        var entry = _ledgers.GetOrAdd(slug, s => new Lazy<Task<RecordLedger>>(() => RecordLedger.OpenAsync(Path.Combine(_folder, s, "records"), time)));
+        if (entry.Value.IsFaulted && _ledgers.TryRemove(KeyValuePair.Create(slug, entry)))
+            entry = _ledgers.GetOrAdd(slug, s => new Lazy<Task<RecordLedger>>(() => RecordLedger.OpenAsync(Path.Combine(_folder, s, "records"), time)));
+        return entry.Value;
+    }
+
+    /// <summary>Invites <paramref name="name"/>: the invitation, and its key — said this once, kept here only as its hash.</summary>
+    public async Task<(SharedInvite Invite, string Key)> InviteAsync(string slug, string name, CancellationToken cancel)
+    {
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            var app = await GetAsync(slug, cancel).ConfigureAwait(false) ?? throw new KeyNotFoundException(slug);
+            var key = NewName(32);
+            var invite = new SharedInvite(NewName(8), name, Hash(key), time.GetUtcNow(), null);
+            await SaveAsync(app with { Invites = [.. app.Invites, invite] }, cancel).ConfigureAwait(false);
+            return (invite, key);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>The application and invitation <paramref name="key"/> opens, when it opens <paramref name="slug"/> and was not taken back.</summary>
+    public async Task<(SharedApp App, SharedInvite Invite)?> ByKeyAsync(string slug, string? key, CancellationToken cancel)
+    {
+        if (string.IsNullOrEmpty(key) || key.Length > 100 || await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app) return null;
+        var hash = Hash(key);
+        return app.Invites.FirstOrDefault(i => i.RevokedAt is null && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(i.KeyHash), Encoding.ASCII.GetBytes(hash))) is { } invite
+            ? (app, invite) : null;
+    }
+
+    /// <summary>A one-time ticket to load <paramref name="slug"/>'s page as <paramref name="invite"/>.</summary>
+    public string Ticket(string slug, string invite)
+    {
+        var now = time.GetUtcNow();
+        foreach (var (old, held) in _tickets)
+            if (held.Expires < now) _tickets.TryRemove(old, out _);
+        var ticket = NewName(24);
+        _tickets[ticket] = (slug, invite, now + TicketLifetime);
+        return ticket;
+    }
+
+    /// <summary>Uses <paramref name="ticket"/>: true once, for the application it was given for, within its lifetime.</summary>
+    public bool UseTicket(string slug, string? ticket, out string invite)
+    {
+        invite = "";
+        if (ticket is null || !_tickets.TryRemove(ticket, out var held) || held.Slug != slug || held.Expires < time.GetUtcNow()) return false;
+        invite = held.Invite;
+        return true;
+    }
+
+    /// <summary>Notes that <paramref name="invite"/>'s page just asked for news.</summary>
+    public void Seen(string slug, string invite) => _seen[slug + "/" + invite] = time.GetUtcNow();
+
+    /// <summary>Whether <paramref name="invite"/>'s page asked for news within <see cref="ViewingWindow"/>.</summary>
+    public bool Viewing(string slug, string invite) =>
+        _seen.TryGetValue(slug + "/" + invite, out var at) && time.GetUtcNow() - at <= ViewingWindow;
+
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var entry in _ledgers.Values.Where(l => l.IsValueCreated))
+        {
+            await ((Task)entry.Value).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (entry.Value.IsCompletedSuccessfully) await entry.Value.Result.DisposeAsync().ConfigureAwait(false);
+        }
+        _gate.Dispose();
+    }
+
+    internal static bool IsName(string? text) => text is { Length: >= 6 and <= 40 } && text.All(c => Alphabet.Contains(c, StringComparison.Ordinal));
+
+    private string MetaPath(string slug) => Path.Combine(_folder, slug, "app.json");
+
+    private string HtmlPath(string slug) => Path.Combine(_folder, slug, "index.html");
+
+    private Task SaveAsync(SharedApp app, CancellationToken cancel) =>
+        LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(MetaPath(app.Slug), JsonSerializer.SerializeToUtf8Bytes(app, SharingJson.Default.SharedApp), cancel);
+
+    private static string NewName(int length)
+    {
+        var bytes = RandomNumberGenerator.GetBytes(length);
+        return string.Create(length, bytes, (span, b) => { for (var i = 0; i < span.Length; i++) span[i] = Alphabet[b[i] % Alphabet.Length]; });
+    }
+
+    private static string Hash(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+}
+
+/// <summary>An application shared on the server: <paramref name="Slug"/> is its name in addresses, <paramref name="Title"/> what people call it.</summary>
+internal sealed record SharedApp(string Slug, string Title, string OwnerDevice, string OwnerName, DateTimeOffset SharedAt, int Revision, IReadOnlyList<SharedInvite> Invites);
+
+/// <summary>One invited person: the key they open the application with is kept as <paramref name="KeyHash"/> only.</summary>
+internal sealed record SharedInvite(string Id, string Name, string KeyHash, DateTimeOffset InvitedAt, DateTimeOffset? RevokedAt);

@@ -24,7 +24,7 @@ internal sealed record BlockedResource(string Category, string Host);
 internal sealed record MissingApi(string Method, string Path);
 
 /// <summary>An adopted application while the host is running: its storage, its usage record, its sources, the pages sent to it and recent errors.</summary>
-internal sealed class OpenApp(KeyValueStore storage, UsageLog usage, AssetCache assets, AppSources sources, AppPages pages)
+internal sealed class OpenApp(KeyValueStore storage, UsageLog usage, AssetCache assets, AppSources sources, AppPages pages, Sharing.AppRecords records)
 {
     private const int KeptLoadErrors = 5;
     private readonly Queue<string> _loadErrors = new();
@@ -41,6 +41,7 @@ internal sealed class OpenApp(KeyValueStore storage, UsageLog usage, AssetCache 
     public AssetCache Assets { get; } = assets;
     public AppSources Sources { get; } = sources;
     public AppPages Pages { get; } = pages;
+    public Sharing.AppRecords Records { get; } = records;
 
     /// <summary>One asset fetch at a time per application — an adoption's background fetch and an explicit one must not interleave.</summary>
     public SemaphoreSlim AssetFetch { get; } = new(1, 1);
@@ -240,7 +241,8 @@ internal sealed partial class OpenApps(AdoptionCatalog catalog, ILogger<OpenApps
             LogRepair(logger, appId, repair.Kind, repair.LostOperations, repair.Detail);
             usage.RecordRepaired(System.Text.Json.JsonNamingPolicy.KebabCaseLower.ConvertName(repair.Kind.ToString()), repair.LostOperations);
         }
-        return new OpenApp(storage, usage, catalog.OpenAssets(appId), catalog.OpenSources(appId), catalog.OpenPages(appId));
+        return new OpenApp(storage, usage, catalog.OpenAssets(appId), catalog.OpenSources(appId), catalog.OpenPages(appId),
+            new Sharing.AppRecords(catalog.RecordsDirectory(appId), catalog.SharingFile(appId)));
     }
 
     public async ValueTask DisposeAsync()
@@ -259,6 +261,7 @@ internal sealed partial class OpenApps(AdoptionCatalog catalog, ILogger<OpenApps
             opening.Result.Sources.Dispose();
             opening.Result.Pages.Dispose();
             await opening.Result.Storage.DisposeAsync().ConfigureAwait(false);
+            await opening.Result.Records.DisposeAsync().ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ObjectDisposedException)
         {

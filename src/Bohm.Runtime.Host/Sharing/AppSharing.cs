@@ -1,0 +1,215 @@
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Bohm.Runtime.Adoption;
+using Bohm.Runtime.Host.Adoption;
+using Bohm.Runtime.Sharing;
+
+namespace Bohm.Runtime.Host.Sharing;
+
+/// <summary>
+/// Sharing an application on the company server this computer is connected to:
+/// <list type="table">
+/// <item><term><c>GET /__control/apps/{id}/sharing</c></term><description><c>{ state }</c>: <c>needs-server</c> (not connected),
+/// <c>needs-records</c> (it keeps its lists whole under storage keys — <c>lists: [key]</c> — so two people's writes would replace
+/// each other: it needs the change that keeps them record by record first), <c>ready</c> (it can be shared), or <c>shared</c>
+/// with <c>{ address, title, people: [{ id, name, link, viewing }] }</c> — <c>viewing</c> asked of the server, false when it does not answer.</description></item>
+/// <item><term><c>POST /__control/apps/{id}/sharing</c></term><description>Shares it: its code and its records go to the server, and
+/// from then on its pages read and write the records there. The view as above; 409 with the state when it is not <c>ready</c>, 503 when the server does not answer.</description></item>
+/// <item><term><c>POST /__control/apps/{id}/sharing/people</c></term><description><c>{ name }</c> — invites a person: the view, with
+/// the new person's link (it opens the application for them alone; it is kept here so it can be sent again).</description></item>
+/// </list>
+/// </summary>
+internal static class AppSharing
+{
+    public static async Task HandleAsync(HttpContext context, string appId, string[] rest)
+    {
+        var request = context.Request;
+        var response = context.Response;
+        var cancel = context.RequestAborted;
+        var services = context.RequestServices;
+        var catalog = services.GetRequiredService<AdoptionCatalog>();
+        if (await catalog.GetAsync(appId, cancel).ConfigureAwait(false) is not { ArchivedAt: null } adopted)
+        {
+            response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var app = await services.GetRequiredService<OpenApps>().GetAsync(appId).ConfigureAwait(false);
+        var server = services.GetRequiredService<CompanyServerClient>();
+        var clients = services.GetRequiredService<IHttpClientFactory>();
+        switch (request.Method, rest)
+        {
+            case ("GET", []):
+                await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                return;
+
+            case ("POST", []):
+            {
+                var view = await ViewAsync(app, server, clients, cancel).ConfigureAwait(false);
+                if ((string?)view["state"] != "ready" || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection)
+                {
+                    response.StatusCode = StatusCodes.Status409Conflict;
+                    await WriteAsync(response, view, cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                var html = await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
+                var records = new JsonObject();
+                if (app.Records.HasLedger)
+                    foreach (var group in (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).List().GroupBy(r => r.Collection, StringComparer.Ordinal))
+                        records[group.Key] = new JsonArray(group.Select(r =>
+                        {
+                            var row = (JsonObject)r.Value!.DeepClone();
+                            row["_id"] = r.Id;
+                            return (JsonNode)row;
+                        }).ToArray());
+                var title = adopted.Title ?? TitleOf(html) ?? "앱";
+                var body = new JsonObject { ["title"] = title, ["html"] = Encoding.UTF8.GetString(html), ["revision"] = adopted.Revision, ["records"] = records };
+                JsonObject? answer;
+                try
+                {
+                    answer = await SendAsync(clients, connection, HttpMethod.Post, "/__share/v1/apps", body, cancel).ConfigureAwait(false);
+                }
+                catch (HttpRequestException)
+                {
+                    answer = null;
+                }
+
+                if ((string?)answer?["slug"] is not { } slug)
+                {
+                    response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteAsync(response, new JsonObject { ["state"] = "unreachable" }, cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                await app.Records.SaveShareAsync(new AppShare(connection.Address, slug, title, DateTimeOffset.UtcNow, []), cancel).ConfigureAwait(false);
+                await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                return;
+            }
+
+            case ("POST", ["people"]):
+            {
+                string? name;
+                try
+                {
+                    name = (await JsonNode.ParseAsync(request.Body, cancellationToken: cancel).ConfigureAwait(false))?["name"]?.GetValue<string>()?.Trim();
+                }
+                catch (Exception exception) when (exception is System.Text.Json.JsonException or InvalidOperationException)
+                {
+                    name = null;
+                }
+
+                if (string.IsNullOrEmpty(name) || name.Length > 80)
+                {
+                    response.StatusCode = StatusCodes.Status400BadRequest;
+                    return;
+                }
+
+                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share
+                    || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection || connection.Address != share.Address)
+                {
+                    response.StatusCode = StatusCodes.Status409Conflict;
+                    await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                JsonObject? invited;
+                try
+                {
+                    invited = await SendAsync(clients, connection, HttpMethod.Post, $"/__share/v1/apps/{share.Slug}/people", new JsonObject { ["name"] = name }, cancel).ConfigureAwait(false);
+                }
+                catch (HttpRequestException)
+                {
+                    invited = null;
+                }
+
+                if ((string?)invited?["key"] is not { } key || (string?)invited["id"] is not { } id)
+                {
+                    response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteAsync(response, new JsonObject { ["state"] = "unreachable" }, cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                var link = $"{share.Address.TrimEnd('/')}/a/{share.Slug}/#k={key}";
+                await app.Records.SaveShareAsync(share with { People = [.. share.People, new AppSharePerson(id, name, link, DateTimeOffset.UtcNow)] }, cancel).ConfigureAwait(false);
+                var view = await ViewAsync(app, server, clients, cancel).ConfigureAwait(false);
+                view["invited"] = new JsonObject { ["id"] = id, ["name"] = name, ["link"] = link };
+                await WriteAsync(response, view, cancel).ConfigureAwait(false);
+                return;
+            }
+
+            default:
+                response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+        }
+    }
+
+    private static async Task<JsonObject> ViewAsync(OpenApp app, CompanyServerClient server, IHttpClientFactory clients, CancellationToken cancel)
+    {
+        var connection = await server.ConnectionAsync(cancel).ConfigureAwait(false);
+        if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
+        {
+            var viewing = new Dictionary<string, bool>(StringComparer.Ordinal);
+            if (connection?.Address == share.Address)
+                try
+                {
+                    if (await SendAsync(clients, connection, HttpMethod.Get, $"/__share/v1/apps/{share.Slug}", null, cancel).ConfigureAwait(false) is { } told
+                        && told["people"] is JsonArray people)
+                        foreach (var person in people.OfType<JsonObject>())
+                            viewing[(string)person["id"]!] = (bool?)person["viewing"] ?? false;
+                }
+                catch (HttpRequestException)
+                {
+                    // Out of reach: nobody is shown as looking.
+                }
+
+            return new JsonObject
+            {
+                ["state"] = "shared",
+                ["address"] = share.Address,
+                ["title"] = share.Title,
+                ["people"] = new JsonArray(share.People.Select(p => (JsonNode)new JsonObject
+                {
+                    ["id"] = p.Id, ["name"] = p.Name, ["link"] = p.Link, ["viewing"] = viewing.GetValueOrDefault(p.Id),
+                }).ToArray()),
+            };
+        }
+
+        if (connection is null) return new JsonObject { ["state"] = "needs-server" };
+        if (!app.Records.HasLedger && RecordLists.Find(app.Storage.GetItems()) is { Count: > 0 } lists)
+            return new JsonObject { ["state"] = "needs-records", ["lists"] = new JsonArray(lists.Select(l => (JsonNode)l.Key).ToArray()) };
+        return new JsonObject { ["state"] = "ready", ["serverName"] = connection.ServerName };
+    }
+
+    private static async Task<JsonObject?> SendAsync(IHttpClientFactory clients, CompanyServerClient.Stored connection, HttpMethod method, string path, JsonObject? body, CancellationToken cancel)
+    {
+        using var request = new HttpRequestMessage(method, new Uri(new Uri(connection.Address), path));
+        request.Headers.Authorization = new("Bearer", connection.Token);
+        if (body is not null)
+        {
+            request.Headers.Add("X-Bohm-Request", "1");
+            request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+        }
+
+        using var client = clients.CreateClient(RemoteRecordStore.ClientName);
+        using var response = await client.SendAsync(request, cancel).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode) throw new HttpRequestException($"The company server answered {(int)response.StatusCode}.", null, response.StatusCode);
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false)) as JsonObject;
+    }
+
+    /// <summary>What the document calls itself, when it says (its <c>title</c> element).</summary>
+    internal static string? TitleOf(byte[] html)
+    {
+        var text = Encoding.UTF8.GetString(html, 0, Math.Min(html.Length, 64 * 1024));
+        var match = System.Text.RegularExpressions.Regex.Match(text, "<title[^>]*>(?<t>[^<]*)</title>", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var title = match.Success ? WebUtility.HtmlDecode(match.Groups["t"].Value).Trim() : "";
+        return title.Length is > 0 and <= 200 ? title : null;
+    }
+
+    private static async Task WriteAsync(HttpResponse response, JsonObject json, CancellationToken cancel)
+    {
+        response.ContentType = "application/json; charset=utf-8";
+        await response.WriteAsync(json.ToJsonString(), cancel).ConfigureAwait(false);
+    }
+}

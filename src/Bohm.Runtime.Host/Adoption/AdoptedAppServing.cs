@@ -130,6 +130,22 @@ internal static class AdoptedAppServing
             return;
         }
 
+        if (path == Sharing.RecordsEndpoint.Path)
+        {
+            // The page's own channel: a call another page could make without asking is refused (as the storage channel's is).
+            if (context.Request.Headers[RequestHeader] != "1")
+            {
+                response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            var recordsApp = await context.RequestServices.GetRequiredService<OpenApps>().GetAsync(appId).ConfigureAwait(false);
+            var (store, _) = await context.RequestServices.GetRequiredService<Sharing.RecordStores>().ForAsync(recordsApp, context.RequestAborted).ConfigureAwait(false);
+            using var inProgress = context.RequestServices.GetRequiredService<Activity>().Begin();
+            await Sharing.RecordsEndpoint.HandleAsync(context, store).ConfigureAwait(false);
+            return;
+        }
+
         if (path == ProblemsPath)
         {
             await ReceiveProblemAsync(context, appId).ConfigureAwait(false);
@@ -206,7 +222,8 @@ internal static class AdoptedAppServing
         }
 
         var page = channel.Open(context, appId, app.Storage.GetItems());
-        var (body, charset) = Inject(context, html, page, app, appId);
+        var records = UsesRecords(html) ? await RecordsScriptAsync(context, app, page.Tab).ConfigureAwait(false) : null;
+        var (body, charset) = Inject(context, html, page, app, appId, records);
 
         // The document carries a snapshot of the data inline; a cached copy would be a stale one.
         response.Headers.CacheControl = "no-store";
@@ -255,14 +272,40 @@ internal static class AdoptedAppServing
     /// for a look (<see cref="PreviewServing"/>) routes the same calls the application's own page would. With no
     /// <paramref name="app"/> (a proposed new application) there is no cached code to point at.
     /// </summary>
-    internal static InjectedDocument Inject(HttpContext context, byte[] html, ChannelPage page, OpenApp? app, string appId)
+    internal static InjectedDocument Inject(HttpContext context, byte[] html, ChannelPage page, OpenApp? app, string appId, string? records = null)
     {
         var problems = context.RequestServices.GetRequiredService<ProblemReports>();
-        var before = (app is null ? "" : AssetServing.ImportMap(app.Assets)) + "<script>" + page.Script + "</script><script>" + RuntimeScript(context, appId, page.Tab) + "</script>";
+        var before = (app is null ? "" : AssetServing.ImportMap(app.Assets)) + "<script>" + page.Script + "</script><script>" + RuntimeScript(context, appId, page.Tab) + "</script>"
+            + (records is null ? "" : "<script>" + records + "</script>");
         // Reported lines count every line the injected markup adds before the document's own first line.
         string Markup(int lineOffset) => before + "<script>" + problems.Script(page.Tab, lineOffset) + "</script>";
         var markup = Markup(Markup(0).Count(c => c == '\n'));
         return DocumentInjector.Inject(app is null ? html : AssetServing.PointAtCache(html, app.Assets), markup);
+    }
+
+    /// <summary>Whether the page uses the records channel (<c>window.bohmRecords</c>) — only such a page is given it, with its records.</summary>
+    internal static bool UsesRecords(ReadOnlySpan<byte> html) => html.IndexOf("bohmRecords"u8) >= 0;
+
+    /// <summary>
+    /// The records channel for a page of <paramref name="app"/>, seeded with its records as they stand — on the company server it is
+    /// shared on, or, when that server does not answer, the copy kept on this computer.
+    /// </summary>
+    internal static async Task<string> RecordsScriptAsync(HttpContext context, OpenApp app, string tab)
+    {
+        var (store, me) = await context.RequestServices.GetRequiredService<Sharing.RecordStores>().ForAsync(app, context.RequestAborted).ConfigureAwait(false);
+        Bohm.Runtime.Sharing.RecordPage seed;
+        try
+        {
+            seed = await store.ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !context.RequestAborted.IsCancellationRequested)
+        {
+            var local = await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
+            // Revision 0: whatever the server says once it answers is newer than this copy.
+            seed = new Bohm.Runtime.Sharing.RecordPage(0, local.Changes.Select(r => r with { Rev = 0 }).ToList());
+        }
+
+        return Sharing.RecordsEndpoint.Script(Sharing.RecordsEndpoint.Path, new Dictionary<string, string> { [RequestHeader] = "1" }, "same-origin", tab, me, seed);
     }
 
     private static string RuntimeScript(HttpContext context, string appId, string tab)
