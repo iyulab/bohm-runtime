@@ -77,9 +77,11 @@ public sealed class AppSourcesChangesTests : IDisposable
 
         var changes = await sources.ChangesAsync("notices", Cancel);
         Assert.NotNull(changes);
-        Assert.Equal(["Bridge check", "Park lights"], changes.Added.Select(r => r["Title"]));
+        Assert.Equal(Notices.Columns, changes.Columns);   // cells come in the rule's order, whatever the columns are called
+        Assert.Equal([["Bridge check", "12-20"], ["Park lights", "12-21"]], changes.Added);
         var changed = Assert.Single(changes.Changed);
-        Assert.Equal(("12-10", "12-15"), (changed.Before["Deadline"], changed.After["Deadline"]));
+        Assert.Equal(["Smart factory upkeep", "12-10"], changed.Before);
+        Assert.Equal(["Smart factory upkeep", "12-15"], changed.After);
         Assert.Equal(3, changes.Count);
         Assert.Equal(0, changes.Removed);
 

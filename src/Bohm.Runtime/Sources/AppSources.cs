@@ -68,17 +68,18 @@ public sealed record AppSource(string Name, SourceRule Rule, SourceGrant? Grant,
 /// <summary>
 /// What a source's rows became since the person last looked (<see cref="AppSources.ChangesAsync"/>): rows told apart by their first
 /// column — <see cref="Added"/> rows whose first cell is new, <see cref="Changed"/> rows whose other cells differ (before, after), and how
-/// many rows are gone. <see cref="Since"/> is the reading compared with; <see cref="ReadAt"/> the latest.
+/// many rows are gone. Each row is its cells in the order of <see cref="Columns"/> (the rule's), so whoever shows it keeps the page's
+/// order and names a row by its first cell. <see cref="Since"/> is the reading compared with; <see cref="ReadAt"/> the latest.
 /// </summary>
-public sealed record SourceChanges(string Source, DateTimeOffset Since, DateTimeOffset ReadAt, IReadOnlyList<IReadOnlyDictionary<string, string>> Added,
-    IReadOnlyList<SourceRowChange> Changed, int Removed)
+public sealed record SourceChanges(string Source, DateTimeOffset Since, DateTimeOffset ReadAt, IReadOnlyList<string> Columns,
+    IReadOnlyList<IReadOnlyList<string>> Added, IReadOnlyList<SourceRowChange> Changed, int Removed)
 {
     /// <summary>How many rows to tell the person about — new and changed ones.</summary>
     public int Count => Added.Count + Changed.Count;
 }
 
-/// <summary>One row as it was and as it is.</summary>
-public sealed record SourceRowChange(IReadOnlyDictionary<string, string> Before, IReadOnlyDictionary<string, string> After);
+/// <summary>One row as it was and as it is — cells in the order of <see cref="SourceChanges.Columns"/>.</summary>
+public sealed record SourceRowChange(IReadOnlyList<string> Before, IReadOnlyList<string> After);
 
 /// <summary>Why a scheduled reading failed, as the reader saw it — each is met differently (<see cref="AppSources.ReportFailureAsync"/>).</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<SourceFailure>))]
@@ -530,10 +531,10 @@ public sealed partial class AppSources : IDisposable
     public async Task<SourceChanges?> ChangesAsync(string name, CancellationToken cancellationToken = default)
     {
         if (await ReadingsAsync(name, cancellationToken).ConfigureAwait(false) is not [var first, .., var latest] readings) return null;
-        var seenAt = (await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(s => s.Name == name)?.SeenAt;
-        var since = seenAt is { } seen ? readings.LastOrDefault(r => r.ReadAt <= seen) ?? first : first;
+        if ((await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(s => s.Name == name) is not { } source) return null;
+        var since = source.SeenAt is { } seen ? readings.LastOrDefault(r => r.ReadAt <= seen) ?? first : first;
         if (ReferenceEquals(since, latest)) return null;
-        var changes = Compare(name, since, latest);
+        var changes = Compare(name, source.Rule.Columns, since, latest);
         return changes.Count == 0 && changes.Removed == 0 ? null : changes;
     }
 
@@ -557,24 +558,23 @@ public sealed partial class AppSources : IDisposable
         }
     }
 
-    /// <summary>Compares two readings, telling rows apart by the value of their first column (the rule's first).</summary>
-    internal static SourceChanges Compare(string name, SourceReading before, SourceReading after)
+    /// <summary>Compares two readings, telling rows apart by the value of the rule's first column.</summary>
+    internal static SourceChanges Compare(string name, IReadOnlyList<string> columns, SourceReading before, SourceReading after)
     {
-        static string KeyOf(IReadOnlyDictionary<string, string> row) => row.Values.FirstOrDefault() ?? "";
-        var old = new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal);
-        foreach (var row in before.Rows) old.TryAdd(KeyOf(row), row);
-        var added = new List<IReadOnlyDictionary<string, string>>();
+        IReadOnlyList<string> CellsOf(IReadOnlyDictionary<string, string> row) => [.. columns.Select(c => row.TryGetValue(c, out var v) ? v : "")];
+        var old = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        foreach (var row in before.Rows.Select(CellsOf)) old.TryAdd(row[0], row);
+        var added = new List<IReadOnlyList<string>>();
         var changed = new List<SourceRowChange>();
         var kept = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var row in after.Rows)
+        foreach (var row in after.Rows.Select(CellsOf))
         {
-            var key = KeyOf(row);
-            if (!kept.Add(key)) continue;
-            if (!old.TryGetValue(key, out var was)) added.Add(row);
-            else if (!was.OrderBy(p => p.Key, StringComparer.Ordinal).SequenceEqual(row.OrderBy(p => p.Key, StringComparer.Ordinal))) changed.Add(new SourceRowChange(was, row));
+            if (!kept.Add(row[0])) continue;
+            if (!old.TryGetValue(row[0], out var was)) added.Add(row);
+            else if (!was.SequenceEqual(row, StringComparer.Ordinal)) changed.Add(new SourceRowChange(was, row));
         }
 
-        return new SourceChanges(name, before.ReadAt, after.ReadAt, added, changed, old.Keys.Count(k => !kept.Contains(k)));
+        return new SourceChanges(name, before.ReadAt, after.ReadAt, columns, added, changed, old.Keys.Count(k => !kept.Contains(k)));
     }
 
     /// <summary>
