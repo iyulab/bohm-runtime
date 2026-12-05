@@ -13,6 +13,8 @@ namespace Bohm.Runtime.Host.Sharing;
 /// <item><term><c>GET /__share/v1/apps/{slug}</c></term><description>For the desktop that shared it: <c>{ slug, title, people: [{ id, name, viewing }] }</c>.</description></item>
 /// <item><term><c>POST /__share/v1/apps/{slug}/people</c></term><description>For the desktop that shared it: <c>{ name }</c> → <c>{ id, name, key }</c> —
 /// the invitation's key is said this once.</description></item>
+/// <item><term><c>DELETE /__share/v1/apps/{slug}/people/{id}</c></term><description>For the desktop that shared it: takes the invitation
+/// back — from then on its key reads, writes and opens nothing, and is told so (403 <c>{ reason: "revoked" }</c>). 204; 404 for no such invitation.</description></item>
 /// <item><term><c>GET · POST /__share/v1/apps/{slug}/records</c></term><description>The records channel (<see cref="RecordsEndpoint"/>) for the
 /// desktop that shared it (bearer token — written as its person) or an invited person (<c>X-Bohm-Key</c> — written as their name).
 /// A page loaded from <c>/a/{slug}/app</c> runs with an origin of its own (<c>null</c>), so these answer it across origins.</description></item>
@@ -101,8 +103,17 @@ internal sealed partial class CompanyServer
             case ("GET", "me"):
                 await MeAsync(context, slug, cancel).ConfigureAwait(false);
                 return true;
+            case ("DELETE", "people") when parts.Length == 6:
+                if (await OwnerAsync(request, slug, cancel).ConfigureAwait(false) is null)
+                {
+                    response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return true;
+                }
+
+                response.StatusCode = await Apps.RevokeAsync(slug, parts[5], cancel).ConfigureAwait(false) ? StatusCodes.Status204NoContent : StatusCodes.Status404NotFound;
+                return true;
             case ("GET", null):
-            case ("POST", "people"):
+            case ("POST", "people") when parts.Length == 5:
                 if (await OwnerAsync(request, slug, cancel).ConfigureAwait(false) is not { } app)
                 {
                     response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -213,7 +224,7 @@ internal sealed partial class CompanyServer
             AllowFrame(context);
             if (await Apps.ByKeyAsync(slug, request.Headers[KeyHeader], cancel).ConfigureAwait(false) is not var (_, invite))
             {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await RefuseAsync(context, slug, cancel).ConfigureAwait(false);
                 return;
             }
 
@@ -238,7 +249,7 @@ internal sealed partial class CompanyServer
         AllowFrame(context);
         if (await Apps.ByKeyAsync(slug, context.Request.Headers[KeyHeader], cancel).ConfigureAwait(false) is not var (app, invite))
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            await RefuseAsync(context, slug, cancel).ConfigureAwait(false);
             return;
         }
 
@@ -289,6 +300,15 @@ internal sealed partial class CompanyServer
         "setItem:function(k,v){d.set(String(k),String(v))},removeItem:function(k){d.delete(String(k))},clear:function(){d.clear()}," +
         "key:function(i){var a=Array.from(d.keys());return i>=0&&i<a.length?a[i]:null}};Object.defineProperty(s,'length',{get:function(){return d.size}});return s}" +
         "['localStorage','sessionStorage'].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:make(),configurable:true})}catch(x){}}})})();";
+
+    // 403 for a key that opens nothing here. The holder of a key that was taken back is told so — they had the application
+    // already; anyone else learns nothing, not even whether the application exists.
+    private async Task RefuseAsync(HttpContext context, string slug, CancellationToken cancel)
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        if (await Apps.RevokedAsync(slug, context.Request.Headers[KeyHeader], cancel).ConfigureAwait(false))
+            await WriteJsonAsync(context.Response, new JsonObject { ["reason"] = "revoked" }, cancel).ConfigureAwait(false);
+    }
 
     // A page loaded as a sandbox calls this server from the origin "null"; it carries the invitation's key, never a cookie.
     private static void AllowFrame(HttpContext context)

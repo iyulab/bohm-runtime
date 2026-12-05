@@ -19,6 +19,8 @@ namespace Bohm.Runtime.Host.Sharing;
 /// from then on its pages read and write the records there. The view as above; 409 with the state when it is not <c>ready</c>, 503 when the server does not answer.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/sharing/people</c></term><description><c>{ name }</c> — invites a person: the view, with
 /// the new person's link (it opens the application for them alone; it is kept here so it can be sent again).</description></item>
+/// <item><term><c>DELETE /__control/apps/{id}/sharing/people/{person}</c></term><description>Takes the person's invitation back on the
+/// server — their link, and a page they have open, stop reading and writing — and drops them from the view. The view; 503 when the server does not answer.</description></item>
 /// </list>
 /// </summary>
 internal static class AppSharing
@@ -140,6 +142,33 @@ internal static class AppSharing
                 return;
             }
 
+            case ("DELETE", ["people", var personId]):
+            {
+                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share || share.People.All(p => p.Id != personId)
+                    || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection || connection.Address != share.Address)
+                {
+                    response.StatusCode = StatusCodes.Status409Conflict;
+                    await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                try
+                {
+                    await SendAsync(clients, connection, HttpMethod.Delete, $"/__share/v1/apps/{share.Slug}/people/{Uri.EscapeDataString(personId)}", null, cancel).ConfigureAwait(false);
+                }
+                catch (HttpRequestException exception) when (exception.StatusCode != HttpStatusCode.NotFound)
+                {
+                    // Not taken back: the person keeps it here until the server says it is done. (404: the server has no such invitation — nothing to take back.)
+                    response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteAsync(response, new JsonObject { ["state"] = "unreachable" }, cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                await app.Records.SaveShareAsync(share with { People = [.. share.People.Where(p => p.Id != personId)] }, cancel).ConfigureAwait(false);
+                await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                return;
+            }
+
             default:
                 response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -206,9 +235,9 @@ internal static class AppSharing
     {
         using var request = new HttpRequestMessage(method, new Uri(new Uri(connection.Address), path));
         request.Headers.Authorization = new("Bearer", connection.Token);
+        if (method != HttpMethod.Get) request.Headers.Add("X-Bohm-Request", "1");
         if (body is not null)
         {
-            request.Headers.Add("X-Bohm-Request", "1");
             request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         }
 
@@ -217,7 +246,8 @@ internal static class AppSharing
         using var client = clients.CreateClient(method == HttpMethod.Get ? CompanyServerClient.ClientName : RemoteRecordStore.ClientName);
         using var response = await client.SendAsync(request, cancel).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"The company server answered {(int)response.StatusCode}.", null, response.StatusCode);
-        return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false)) as JsonObject;
+        var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+        return text.Length == 0 ? null : JsonNode.Parse(text) as JsonObject;
     }
 
     /// <summary>What the document calls itself, when it says (its <c>title</c> element).</summary>

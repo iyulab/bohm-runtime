@@ -167,10 +167,59 @@ public sealed partial class AppSharingTests
             request.Headers.Add("X-Bohm-Key", "not-a-key-that-was-given");
             using var refused = await browser.SendAsync(request, Cancel);
             Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+            Assert.Empty(await refused.Content.ReadAsStringAsync(Cancel));
         }
 
         using var noTicket = await browser.GetAsync($"/a/{slug}/app?t=made-up", Cancel);
         Assert.Equal(HttpStatusCode.Forbidden, noTicket.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_invitation_taken_back_reads_writes_and_opens_nothing_and_its_holder_is_told_why()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        var (_, invited) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "한현우" });
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "이영희" });
+        var match = LinkShape().Match((string)invited["invited"]!["link"]!);
+        var (slug, key, person) = (match.Groups["slug"].Value, match.Groups["key"].Value, (string)invited["invited"]!["id"]!);
+
+        using var browser = NetworkClient(server);
+        async Task<HttpResponseMessage> AsColleagueAsync(HttpMethod method, string path, JsonObject? body = null)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            request.Headers.Add("X-Bohm-Key", key);
+            request.Headers.Add("X-Bohm-Request", "1");
+            if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            return await browser.SendAsync(request, Cancel);
+        }
+
+        using (var before = await AsColleagueAsync(HttpMethod.Get, $"/__share/v1/apps/{slug}/me")) Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+
+        var (status, view) = await ControlAsync(desktop, HttpMethod.Delete, $"/__control/apps/{appId}/sharing/people/{person}");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(["이영희"], ((JsonArray)view["people"]!).Select(p => (string?)p!["name"]));
+
+        // The open page's next write and read, and the link opened again: refused, and the holder is told the invitation was taken back.
+        foreach (var (method, path, body) in new[]
+        {
+            (HttpMethod.Post, $"/__share/v1/apps/{slug}/records", Write("p1", 1, "r9", 0, "모모", "한현우")),
+            (HttpMethod.Get, $"/__share/v1/apps/{slug}/records?since=0&wait=0", null),
+            (HttpMethod.Get, $"/__share/v1/apps/{slug}/me", null),
+        })
+        {
+            using var refused = await AsColleagueAsync(method, path, body);
+            Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+            Assert.Equal("revoked", (string?)JsonNode.Parse(await refused.Content.ReadAsStringAsync(Cancel))!["reason"]);
+        }
+
+        var records = await DesktopRecordsAsync(desktop, appId, HttpMethod.Get);
+        Assert.DoesNotContain(((JsonArray)records["changes"]!).OfType<JsonObject>(), r => (string?)r["id"] == "r9");
+        // Taking it back twice is no error on this computer: the person is already gone.
+        Assert.Equal(HttpStatusCode.Conflict, (await ControlAsync(desktop, HttpMethod.Delete, $"/__control/apps/{appId}/sharing/people/{person}")).Status);
     }
 
     [Fact]

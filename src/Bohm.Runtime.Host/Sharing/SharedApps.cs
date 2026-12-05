@@ -101,6 +101,32 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
         }
     }
 
+    /// <summary>Takes back the invitation <paramref name="inviteId"/>: its key opens nothing from now on. False when there is no such invitation.</summary>
+    public async Task<bool> RevokeAsync(string slug, string inviteId, CancellationToken cancel)
+    {
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            if (await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app || app.Invites.FirstOrDefault(i => i.Id == inviteId) is not { } invite) return false;
+            if (invite.RevokedAt is null)
+                await SaveAsync(app with { Invites = [.. app.Invites.Select(i => i.Id == inviteId ? i with { RevokedAt = time.GetUtcNow() } : i)] }, cancel).ConfigureAwait(false);
+            _seen.TryRemove(slug + "/" + inviteId, out _);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Whether <paramref name="key"/> is the key of an invitation to <paramref name="slug"/> that was taken back.</summary>
+    public async Task<bool> RevokedAsync(string slug, string? key, CancellationToken cancel)
+    {
+        if (string.IsNullOrEmpty(key) || key.Length > 100 || await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app) return false;
+        var hash = Encoding.ASCII.GetBytes(Hash(key));
+        return app.Invites.Any(i => i.RevokedAt is not null && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(i.KeyHash), hash));
+    }
+
     /// <summary>The application and invitation <paramref name="key"/> opens, when it opens <paramref name="slug"/> and was not taken back.</summary>
     public async Task<(SharedApp App, SharedInvite Invite)?> ByKeyAsync(string slug, string? key, CancellationToken cancel)
     {

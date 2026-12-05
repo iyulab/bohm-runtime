@@ -46,6 +46,7 @@
   var timer = 0;
   var retryDelay = 500;
   var online = true;
+  var refused = false;               // the ledger said this page may no longer read or write (an invitation taken back)
   var listeners = new Map();         // collection -> Set(fn)
   var dirty = new Set();
   var notifyScheduled = false;
@@ -114,7 +115,21 @@
   }
 
   function status() {
-    window.dispatchEvent(new CustomEvent("bohm-records-status", { detail: { online: online, unsaved: unacked.length } }));
+    window.dispatchEvent(new CustomEvent("bohm-records-status", { detail: { online: online, unsaved: unacked.length, refused: refused } }));
+  }
+
+  // 401 / 403: not a network failure to wait out but an answer. Stop asking, and tell the page that framed this one (on a company
+  // server, the page that says who invited whom), so the person sees why at once rather than at its next look.
+  function refuse() {
+    if (refused) return;
+    refused = true;
+    status();
+    try { if (window.parent !== window) window.parent.postMessage({ bohmRecords: "refused" }, "*"); } catch (e) { /* nobody to tell */ }
+  }
+  function answered(response, what) {
+    if (response.status === 401 || response.status === 403) refuse();
+    if (!response.ok) throw new Error("records: " + what + " refused (" + response.status + ")");
+    return response.json();
   }
 
   function write(c, id, v) {
@@ -150,10 +165,7 @@
     return nativeFetch(boot.endpoint, {
       method: "POST", credentials: credentials, keepalive: keepalive, headers: headers,
       body: JSON.stringify({ tab: boot.tab, ops: ops })
-    }).then(function (response) {
-      if (!response.ok) throw new Error("records: write refused (" + response.status + ")");
-      return response.json();
-    });
+    }).then(function (response) { return answered(response, "write"); });
   }
 
   function settle(result) {
@@ -187,7 +199,7 @@
 
   function pump() {
     timer = 0;
-    if (inflight || unacked.length === 0) return;
+    if (inflight || refused || unacked.length === 0) return;
     inflight = true;
     var failed = false;
     post(unacked.slice(), false).then(function (result) {
@@ -201,7 +213,7 @@
     }).then(function () {
       inflight = false;
       status();
-      if (unacked.length > 0) schedule(failed ? retryDelay : 0);
+      if (unacked.length > 0 && !refused) schedule(failed ? retryDelay : 0);
     });
   }
 
@@ -216,9 +228,9 @@
   // News from the ledger: what changed since the revision this page has heard up to, waiting for it when there is none.
   var pollDelay = 1000;
   function poll() {
+    if (refused) return;
     nativeFetch(boot.endpoint + "?since=" + seq + "&wait=25", { credentials: credentials, headers: headers }).then(function (response) {
-      if (!response.ok) throw new Error("records: read refused (" + response.status + ")");
-      return response.json();
+      return answered(response, "read");
     }).then(function (page) {
       pollDelay = 1000;
       setOnline(true);
@@ -228,6 +240,7 @@
       touched.forEach(changed);
       setTimeout(poll, 0);
     }, function () {
+      if (refused) return;
       setOnline(false);
       pollDelay = Math.min(pollDelay * 2, 10000);
       setTimeout(poll, pollDelay);
@@ -235,7 +248,7 @@
   }
 
   function flushOnLeave() {
-    if (unacked.length === 0) return;
+    if (unacked.length === 0 || refused) return;
     var body = JSON.stringify(unacked);
     post(unacked.slice(), body.length < 60000).then(settle, function () { /* kept as unsaved */ });
   }

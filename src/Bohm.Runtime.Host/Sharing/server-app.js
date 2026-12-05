@@ -12,6 +12,8 @@
     unsaved: function (n) { return "저장 안 됨 " + n + "건"; },
     needLink: "이 주소를 열려면 링크가 필요합니다",
     needLinkText: "함께 쓰자고 한 사람이 보낸 링크로 여세요. 링크를 받은 사람만 열 수 있습니다.",
+    revoked: "초대가 거둬졌습니다",
+    revokedText: "함께 쓰자고 한 사람이 이 초대를 거둬, 이제 이 앱을 열거나 저장할 수 없습니다. 다시 함께 쓰려면 그 사람에게 새 링크를 받으세요.",
     refused: "이 링크로는 열 수 없습니다",
     refusedText: "초대가 거둬졌거나 맞지 않는 링크입니다. 함께 쓰자고 한 사람에게 새 링크를 받으세요.",
     unreachable: "회사 서버에 닿지 않습니다",
@@ -23,6 +25,8 @@
     unsaved: function (n) { return n + " not saved yet"; },
     needLink: "This address needs a link",
     needLinkText: "Open it with the link the person who invited you sent. Only people with a link can open it.",
+    revoked: "Your invitation was taken back",
+    revokedText: "The person who invited you took this invitation back, so this app can no longer be opened or saved here. Ask them for a new link to work on it together again.",
     refused: "This link no longer opens it",
     refusedText: "The invitation was taken back, or the link is not right. Ask the person who invited you for a new link.",
     unreachable: "Your company server does not answer",
@@ -53,7 +57,8 @@
 
   function me() {
     return fetch("/__share/v1/apps/" + slug + "/me", { headers: { "X-Bohm-Key": key }, credentials: "omit" }).then(function (response) {
-      if (response.status === 403) return { refused: true };
+      if (response.status === 403)
+        return response.json().then(function (why) { return { refused: true, revoked: why && why.reason === "revoked" }; }, function () { return { refused: true }; });
       if (!response.ok) throw new Error(String(response.status));
       return response.json();
     });
@@ -66,18 +71,27 @@
     document.title = who.title;
   }
 
+  function refusedNotice(who) {
+    if (who.revoked) notice(words.revoked, words.revokedText); else notice(words.refused, words.refusedText);
+  }
+
   if (!key) { notice(words.needLink, words.needLinkText); return; }
   me().then(function (who) {
-    if (who.refused) { notice(words.refused, words.refusedText); return; }
+    if (who.refused) { refusedNotice(who); return; }
     band(who);
     $("band").hidden = false;
     $("notice").hidden = true;
     var frame = $("frame");
     frame.src = "/a/" + slug + "/app?t=" + encodeURIComponent(who.ticket) + "#k=" + encodeURIComponent(key);
     frame.hidden = false;
+    // The application's page says at once when the server refuses it (an invitation taken back) — ask why and say so.
+    window.addEventListener("message", function (event) {
+      if (event.source !== frame.contentWindow || !event.data || event.data.bohmRecords !== "refused") return;
+      me().then(function (again) { if (again.refused) refusedNotice(again); }, function () { /* out of reach: the next look says */ });
+    });
     // Who else is looking, now and then.
     setInterval(function () {
-      me().then(function (again) { if (again.refused) notice(words.refused, words.refusedText); else band(again); }, function () { /* the frame says when the server is out of reach */ });
+      me().then(function (again) { if (again.refused) refusedNotice(again); else band(again); }, function () { /* the frame says when the server is out of reach */ });
     }, 20000);
   }, function () { notice(words.unreachable, words.unreachableText); });
 })();
