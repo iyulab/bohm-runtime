@@ -11,6 +11,8 @@ export default {
     'tests/Bohm.Runtime.Tests/Assets/AssetCacheTests.cs:',
     // The rule that refuses them names the suffixes it refuses.
     'src/Bohm.Runtime/Assets/AssetCache.cs:',
+    // These tests show which addresses a network adapter can hand out are treated as a private network.
+    'tests/Bohm.Runtime.Tests/Host/CompanyModelTests.cs:',
     // The function that decides whether an address is this computer or a private network names the suffixes it
     // treats as private. Allowed by where its two lines begin, so any other line in the file still counts.
     'src/Bohm.Runtime.Host/Llm/ProviderDeclaration.cs:/// or a name that cannot be reached from outside',
