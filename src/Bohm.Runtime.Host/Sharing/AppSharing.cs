@@ -12,7 +12,8 @@ namespace Bohm.Runtime.Host.Sharing;
 /// <list type="table">
 /// <item><term><c>GET /__control/apps/{id}/sharing</c></term><description><c>{ state }</c>: <c>needs-server</c> (not connected),
 /// <c>needs-records</c> (it keeps its lists whole under storage keys — <c>lists: [key]</c> — so two people's writes would replace
-/// each other: it needs the change that keeps them record by record first), <c>ready</c> (it can be shared), or <c>shared</c>
+/// each other: it needs the change that keeps them record by record first), <c>ready</c> (it can be shared), the two with the server
+/// (<c>serverName</c>, <c>address</c>) and what would go with it (<c>collections: [{ name, count, fields }]</c>), or <c>shared</c>
 /// with <c>{ address, title, people: [{ id, name, link, viewing }] }</c> — <c>viewing</c> asked of the server, false when it does not answer.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/sharing</c></term><description>Shares it: its code and its records go to the server, and
 /// from then on its pages read and write the records there. The view as above; 409 with the state when it is not <c>ready</c>, 503 when the server does not answer.</description></item>
@@ -178,9 +179,28 @@ internal static class AppSharing
 
         if (connection is null) return new JsonObject { ["state"] = "needs-server" };
         if (!app.Records.HasLedger && RecordLists.Find(app.Storage.GetItems()) is { Count: > 0 } lists)
-            return new JsonObject { ["state"] = "needs-records", ["lists"] = new JsonArray(lists.Select(l => (JsonNode)l.Key).ToArray()) };
-        return new JsonObject { ["state"] = "ready", ["serverName"] = connection.ServerName };
+            return new JsonObject
+            {
+                ["state"] = "needs-records", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
+                ["lists"] = new JsonArray(lists.Select(l => (JsonNode)l.Key).ToArray()),
+                ["collections"] = Collections(lists.Select(l => (l.Key, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList()),
+            };
+        var kept = app.Records.HasLedger ? (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).List() : [];
+        return new JsonObject
+        {
+            ["state"] = "ready", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
+            ["collections"] = Collections([.. kept.GroupBy(r => r.Collection, StringComparer.Ordinal)
+                .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))]),
+        };
     }
+
+    /// <summary>What goes with the application: each collection, how many records, and the fields they have (in first-seen order).</summary>
+    private static JsonArray Collections(IReadOnlyList<(string Name, int Count, IEnumerable<string> Fields)> collections) =>
+        new([.. collections.Select(c => (JsonNode)new JsonObject
+        {
+            ["name"] = c.Name, ["count"] = c.Count,
+            ["fields"] = new JsonArray([.. c.Fields.Where(f => !f.StartsWith('_')).Distinct(StringComparer.Ordinal).Take(8).Select(f => (JsonNode)f)]),
+        })]);
 
     private static async Task<JsonObject?> SendAsync(IHttpClientFactory clients, CompanyServerClient.Stored connection, HttpMethod method, string path, JsonObject? body, CancellationToken cancel)
     {
@@ -192,7 +212,9 @@ internal static class AppSharing
             request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
         }
 
-        using var client = clients.CreateClient(RemoteRecordStore.ClientName);
+        // The person waits on a look: the short client, as for the connection itself. Sending an application and all its records
+        // can take longer on a slow network, so writes get the records' client.
+        using var client = clients.CreateClient(method == HttpMethod.Get ? CompanyServerClient.ClientName : RemoteRecordStore.ClientName);
         using var response = await client.SendAsync(request, cancel).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new HttpRequestException($"The company server answered {(int)response.StatusCode}.", null, response.StatusCode);
         return JsonNode.Parse(await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false)) as JsonObject;
