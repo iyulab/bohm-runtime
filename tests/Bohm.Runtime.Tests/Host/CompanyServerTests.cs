@@ -170,7 +170,8 @@ public sealed class CompanyServerTests
 
         using var client = desktop.ControlClient();
         using var forgotten = await client.DeleteAsync("/__control/sharing/server", TestContext.Current.CancellationToken);
-        Assert.Equal(HttpStatusCode.NoContent, forgotten.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, forgotten.StatusCode);
+        Assert.True(await ServerToldAsync(forgotten));
         Assert.Equal("none", (await StatusAsync(desktop)).GetProperty("state").GetString());
 
         // The server no longer lists the person who left.
@@ -178,17 +179,31 @@ public sealed class CompanyServerTests
     }
 
     [Fact]
-    public async Task Disconnecting_while_the_server_is_out_of_reach_still_disconnects_here()
+    public async Task Disconnecting_while_the_server_is_out_of_reach_disconnects_here_and_tells_the_server_later()
     {
         var serverRoot = Directory.CreateTempSubdirectory("bohm-server-").FullName;
         await using var desktop = await RunningHost.StartAsync();
         var server = await StartServerAsync(serverRoot);
-        await ConnectAsync(desktop, $"{await CodeAsync(server)} http://127.0.0.1:{server.NetworkPort}");
+        var port = server.NetworkPort!.Value;
+        await ConnectAsync(desktop, $"{await CodeAsync(server)} http://127.0.0.1:{port}");
         await server.StopKeepingDataAsync();
 
         using var client = desktop.ControlClient();
         using var forgotten = await client.DeleteAsync("/__control/sharing/server", TestContext.Current.CancellationToken);
-        Assert.Equal(HttpStatusCode.NoContent, forgotten.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, forgotten.StatusCode);
+        Assert.False(await ServerToldAsync(forgotten));
         Assert.Equal("none", (await StatusAsync(desktop)).GetProperty("state").GetString());
+
+        // Once the server answers again, the next look at the connection tells it, and its list comes true.
+        await using var back = await StartServerAsync(serverRoot, port);
+        Assert.Single(await back.Services.GetRequiredService<CompanyServer>().State.DevicesAsync(TestContext.Current.CancellationToken));
+        Assert.Equal("none", (await StatusAsync(desktop)).GetProperty("state").GetString());
+        var devices = back.Services.GetRequiredService<CompanyServer>().State;
+        for (var i = 0; i < 50 && (await devices.DevicesAsync(TestContext.Current.CancellationToken)).Count > 0; i++)
+            await Task.Delay(100, TestContext.Current.CancellationToken);   // told on the side, not before the answer
+        Assert.Empty(await devices.DevicesAsync(TestContext.Current.CancellationToken));
     }
+
+    private static async Task<bool> ServerToldAsync(HttpResponseMessage response) =>
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("serverTold").GetBoolean();
 }

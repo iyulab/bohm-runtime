@@ -16,7 +16,9 @@ namespace Bohm.Runtime.Host.Sharing;
 /// <item><term><c>POST /__control/sharing/server</c></term><description><c>{ connection, name }</c> — connects: the view as above, or
 /// 400 <c>{ reason }</c>: <c>no-code</c> or <c>no-address</c> (the text lacks one), <c>no-name</c>, <c>code</c> (not a code in force there),
 /// <c>unreachable</c>, <c>not-a-server</c> (something else answered).</description></item>
-/// <item><term><c>DELETE /__control/sharing/server</c></term><description>Forgets the connection here (204).</description></item>
+/// <item><term><c>DELETE /__control/sharing/server</c></term><description>Forgets the connection here and tells the server this computer
+/// leaves: <c>{ serverTold }</c>. A server out of reach is told the next time this runtime asks after a connection (the leaving is kept in
+/// <c>sharing/leaving.json</c> until then), so its list of connected people comes true again.</description></item>
 /// </list>
 /// </summary>
 internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IHttpClientFactory clients) : IDisposable
@@ -24,7 +26,9 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
     public const string ClientName = "company-server";
 
     private readonly string _path = Path.Combine(options.DataRoot, "sharing", "client.json");
+    private readonly string _leavingPath = Path.Combine(options.DataRoot, "sharing", "leaving.json");
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private int _finishingLeave;
 
     [GeneratedRegex(@"https?://[^\s<>""']+", RegexOptions.IgnoreCase)]
     private static partial Regex AddressPattern();
@@ -65,18 +69,15 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
                 await response.WriteAsJsonAsync(view!, SharingJson.Default.View, cancellationToken: cancel).ConfigureAwait(false);
                 break;
             case "DELETE":
-                await LeaveAsync(cancel).ConfigureAwait(false);
-                await _gate.WaitAsync(cancel).ConfigureAwait(false);
-                try
+                var told = true;
+                if (await ReadAsync(_path, cancel).ConfigureAwait(false) is { } leaving)
                 {
-                    File.Delete(_path);
-                }
-                finally
-                {
-                    _gate.Release();
+                    told = await LeaveAsync(leaving, cancel).ConfigureAwait(false);
+                    if (!told) await WriteAsync(_leavingPath, leaving, cancel).ConfigureAwait(false);
                 }
 
-                response.StatusCode = StatusCodes.Status204NoContent;
+                await DeleteAsync(_path, cancel).ConfigureAwait(false);
+                await response.WriteAsJsonAsync(new Left(told), SharingJson.Default.Left, cancellationToken: cancel).ConfigureAwait(false);
                 break;
             default:
                 response.StatusCode = StatusCodes.Status405MethodNotAllowed;
@@ -87,7 +88,8 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
     /// <summary>Where the connection stands now: the server is asked, briefly.</summary>
     public async Task<View> ViewAsync(CancellationToken cancel)
     {
-        if (await ReadAsync(cancel).ConfigureAwait(false) is not { } stored) return new View("none", null, null, null, null);
+        FinishLeavingOnTheSide();
+        if (await ReadAsync(_path, cancel).ConfigureAwait(false) is not { } stored) return new View("none", null, null, null, null);
         using var client = clients.CreateClient(ClientName);
         try
         {
@@ -99,7 +101,7 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
             var hello = await answer.Content.ReadFromJsonAsync(SharingJson.Default.HelloAnswer, cancel).ConfigureAwait(false);
             if (hello is null) return ViewOf("unreachable", stored);
             if (hello.ServerName != stored.ServerName || hello.Version != stored.Version)
-                await WriteAsync(stored with { ServerName = hello.ServerName, Version = hello.Version }, cancel).ConfigureAwait(false);
+                await WriteAsync(_path, stored with { ServerName = hello.ServerName, Version = hello.Version }, cancel).ConfigureAwait(false);
             return new View("connected", stored.Address, hello.ServerName, hello.Version, hello.PersonName);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException && !cancel.IsCancellationRequested)
@@ -109,12 +111,11 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
     }
 
     /// <summary>
-    /// Tells the server this computer leaves, so the server's list of connected people stays true. Best effort: a server out
-    /// of reach does not keep the person from disconnecting here.
+    /// Tells the server this computer leaves, so the server's list of connected people stays true. False while the server is out
+    /// of reach; a server that no longer knows the token has nothing to forget, which counts as told.
     /// </summary>
-    private async Task LeaveAsync(CancellationToken cancel)
+    private async Task<bool> LeaveAsync(Stored stored, CancellationToken cancel)
     {
-        if (await ReadAsync(cancel).ConfigureAwait(false) is not { } stored) return;
         using var client = clients.CreateClient(ClientName);
         try
         {
@@ -122,9 +123,45 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
             request.Headers.Authorization = new("Bearer", stored.Token);
             request.Headers.Add("X-Bohm-Request", "1");
             using var answer = await client.SendAsync(request, cancel).ConfigureAwait(false);
+            return answer.IsSuccessStatusCode || answer.StatusCode == HttpStatusCode.Unauthorized;
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !cancel.IsCancellationRequested)
         {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Tries a leaving still to tell on the side, one try at a time: a server that stays out of reach must not slow every look at
+    /// the connection, nor a connection to another server.
+    /// </summary>
+    private void FinishLeavingOnTheSide()
+    {
+        if (Interlocked.Exchange(ref _finishingLeave, 1) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await FinishLeavingAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref _finishingLeave, 0);
+            }
+        }, CancellationToken.None);
+    }
+
+    /// <summary>Tells a server that was out of reach when the person disconnected, once it answers.</summary>
+    private async Task FinishLeavingAsync(CancellationToken cancel)
+    {
+        try
+        {
+            if (await ReadAsync(_leavingPath, cancel).ConfigureAwait(false) is { } leaving && await LeaveAsync(leaving, cancel).ConfigureAwait(false))
+                await DeleteAsync(_leavingPath, cancel).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException)
+        {
+            // Tried again at the next look.
         }
     }
 
@@ -132,6 +169,7 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
 
     private async Task<(View? View, string? Reason)> ConnectAsync(string? connection, string? name, CancellationToken cancel)
     {
+        FinishLeavingOnTheSide();
         connection ??= "";
         if (CompanyServerState.NormalizeCode(CodePattern().Match(connection).Value) is not { } code) return (null, "no-code");
         if (AddressOf(AddressPattern().Match(connection).Value) is not { } address) return (null, "no-address");
@@ -153,7 +191,7 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
             var paired = await answer.Content.ReadFromJsonAsync(SharingJson.Default.PairAnswer, cancel).ConfigureAwait(false);
             if (paired?.Token is not { Length: > 0 }) return (null, "not-a-server");
             var stored = new Stored(address, paired.Token, paired.ServerName, paired.Version, name, DateTimeOffset.UtcNow);
-            await WriteAsync(stored, cancel).ConfigureAwait(false);
+            await WriteAsync(_path, stored, cancel).ConfigureAwait(false);
             return (new View("connected", address, paired.ServerName, paired.Version, name), null);
         }
         catch (JsonException)
@@ -175,13 +213,13 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
         return uri.GetLeftPart(UriPartial.Authority);
     }
 
-    private async Task<Stored?> ReadAsync(CancellationToken cancel)
+    private async Task<Stored?> ReadAsync(string path, CancellationToken cancel)
     {
         await _gate.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
-            if (!File.Exists(_path)) return null;
-            await using var file = File.OpenRead(_path);
+            if (!File.Exists(path)) return null;
+            await using var file = File.OpenRead(path);
             return await JsonSerializer.DeserializeAsync(file, SharingJson.Default.ClientStored, cancel).ConfigureAwait(false);
         }
         catch (JsonException)
@@ -194,18 +232,31 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
         }
     }
 
-    private async Task WriteAsync(Stored stored, CancellationToken cancel)
+    private async Task DeleteAsync(string path, CancellationToken cancel)
     {
         await _gate.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var temporary = _path + ".tmp";
+            File.Delete(path);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task WriteAsync(string path, Stored stored, CancellationToken cancel)
+    {
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temporary = path + ".tmp";
             await using (var file = File.Create(temporary))
                 await JsonSerializer.SerializeAsync(file, stored, SharingJson.Default.ClientStored, cancel).ConfigureAwait(false);
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            File.Move(temporary, _path, overwrite: true);
+            File.Move(temporary, path, overwrite: true);
         }
         finally
         {
@@ -220,4 +271,7 @@ internal sealed partial class CompanyServerClient(RuntimeHostOptions options, IH
     internal sealed record ConnectRequest(string? Connection, string? Name);
 
     internal sealed record Refusal(string Reason);
+
+    /// <summary>What disconnecting answers: whether the server heard this computer leave (else it is told when it next answers).</summary>
+    internal sealed record Left(bool ServerTold);
 }
