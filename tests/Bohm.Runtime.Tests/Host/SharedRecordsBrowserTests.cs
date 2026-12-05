@@ -73,7 +73,7 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
 
     private async Task<IPage> OpenAsync(string appId)
     {
-        var page = await _browser!.NewPageAsync();
+        var page = await _browser!.NewPageAsync(new() { Locale = "ko-KR" });   // the words the records channel shows follow the page's language
         await page.GotoAsync($"http://{appId}.localhost:{_desktop.Port}/");
         return page;
     }
@@ -103,6 +103,39 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
 
         await first.ReloadAsync();
         await ShowsAsync(first.Locator("#list"), "데미안 · 나", "모모 · 나");
+    }
+
+    [Fact]
+    public async Task A_record_someone_changed_first_is_not_overwritten_and_the_person_chooses_which_value_stays()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var id = await _desktop.AdoptAsync(LoansApp);
+        var first = await OpenAsync(id);
+        var second = await OpenAsync(id);
+        await AddAsync(first.MainFrame, "데미안");
+        await ShowsAsync(second.Locator("#list"), "데미안 · 나");
+        var record = await second.EvaluateAsync<string>("bohmRecords.list('loans')[0]._id");
+
+        // The second page is cut off while the first changes the record; its own change, made from the old one, waits.
+        await second.Context.SetOfflineAsync(true);
+        await first.EvaluateAsync($"bohmRecords.put('loans', {{ _id: '{record}', title: '데미안 (김민수)' }})");
+        await ShowsAsync(first.Locator("#list"), "데미안 (김민수) · 나");
+        await second.EvaluateAsync($"bohmRecords.put('loans', {{ _id: '{record}', title: '데미안 (김민준)' }})");
+        await second.Context.SetOfflineAsync(false);
+
+        // Not applied: the other value stands, and a card shows both, what each changed from what.
+        var card = second.Locator("[data-bohm-records-card] .card");
+        await Assertions.Expect(card).ToContainTextAsync("나 님이 이 기록을 먼저 고쳤습니다", new() { Timeout = 15000 });
+        await Assertions.Expect(card).ToContainTextAsync("«데미안» — 두 분이 같은 기록을 다르게 바꿨습니다");
+        await Assertions.Expect(card.Locator(".theirs")).ToContainTextAsync("데미안 → 데미안 (김민수)");
+        await Assertions.Expect(card.Locator(".mine")).ToContainTextAsync("데미안 → 데미안 (김민준)");
+        await ShowsAsync(second.Locator("#list"), "데미안 (김민수) · 나");
+
+        // Choosing one's own writes it over the record as it now is.
+        await card.GetByRole(AriaRole.Button, new() { Name = "내 것으로 바꾸기" }).ClickAsync();
+        await Assertions.Expect(second.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
+        await ShowsAsync(first.Locator("#list"), "데미안 (김민준) · 나");
+        await ShowsAsync(second.Locator("#list"), "데미안 (김민준) · 나");
     }
 
     [Fact]
@@ -155,8 +188,17 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
         await AddAsync(mine.MainFrame, "코스모스");
         await ShowsAsync(app.Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민");
 
+        // Out of reach: the line above says so and how much waits in this window; once it answers, «n건 보냈습니다» and it is there.
+        await colleagueContext.SetOfflineAsync(true);
+        await AddAsync(frame, "어린 왕자");
+        await Assertions.Expect(colleague.Locator("#strip")).ToContainTextAsync("회사 서버에 닿지 않습니다", new() { Timeout = 20000 });
+        await Assertions.Expect(colleague.Locator("#strip")).ToContainTextAsync("입력한 1건은 이 창에만 있습니다");
+        await colleagueContext.SetOfflineAsync(false);
+        await Assertions.Expect(colleague.Locator("#strip")).ToContainTextAsync("1건 보냈습니다", new() { Timeout = 20000 });
+        await ShowsAsync(mine.Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민", "어린 왕자 · 한현우");
+
         // A reload of the link (the key is kept by the browser now) opens it again.
         await colleague.ReloadAsync();
-        await ShowsAsync(colleague.FrameLocator("#frame").Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민");
+        await ShowsAsync(colleague.FrameLocator("#frame").Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민", "어린 왕자 · 한현우");
     }
 }

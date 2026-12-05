@@ -8,8 +8,10 @@
   var words = ko ? {
     invited: function (who) { return "· " + who + " 님이 함께 쓰자고 했습니다 · 회사 서버에 저장 · 이 앱은 밖으로 연결하지 못합니다"; },
     viewing: function (n, me) { return n + "명 보는 중 · " + me + "로 들어옴"; },
-    offline: "서버에 닿지 않음 — 다시 닿으면 저절로 저장합니다",
-    unsaved: function (n) { return "저장 안 됨 " + n + "건"; },
+    offline: "회사 서버에 닿지 않습니다",
+    offlineText: function (n) { return n > 0 ? "· 입력한 " + n + "건은 이 창에만 있습니다 — 서버에 닿으면 저절로 보냅니다. 이 창을 닫지 마세요." : "— 다시 닿으면 저절로 이어집니다."; },
+    retrying: "다시 시도 중",
+    sent: function (n) { return n + "건 보냈습니다"; },
     needLink: "이 주소를 열려면 링크가 필요합니다",
     needLinkText: "함께 쓰자고 한 사람이 보낸 링크로 여세요. 링크를 받은 사람만 열 수 있습니다.",
     revoked: "초대가 거둬졌습니다",
@@ -21,8 +23,10 @@
   } : {
     invited: function (who) { return "· " + who + " invited you · kept on your company server · this app cannot connect outside"; },
     viewing: function (n, me) { return n + " looking · you are " + me; },
-    offline: "Server out of reach — saved automatically once it answers",
-    unsaved: function (n) { return n + " not saved yet"; },
+    offline: "Your company server does not answer",
+    offlineText: function (n) { return n > 0 ? "· " + n + " entered here are only in this window — they are sent as soon as the server answers. Keep this window open." : "— it picks up again on its own once the server answers."; },
+    retrying: "Trying again",
+    sent: function (n) { return n + " sent"; },
     needLink: "This address needs a link",
     needLinkText: "Open it with the link the person who invited you sent. Only people with a link can open it.",
     revoked: "Your invitation was taken back",
@@ -50,6 +54,8 @@
   function notice(title, text) {
     $("band").hidden = true;
     $("frame").hidden = true;
+    $("strip").hidden = true;
+    unsaved = 0;   // nothing here can be sent any more: leaving needs no question
     $("notice").hidden = false;
     $("notice-title").textContent = title;
     $("notice-text").textContent = text;
@@ -71,6 +77,37 @@
     document.title = who.title;
   }
 
+  // What the application's page says about its records: the server out of reach and how much waits in this window, then «n sent».
+  var unsaved = 0, waited = 0, sentTimer = 0;
+  function strip(kind, title, text, retry) {
+    var el = $("strip");
+    el.hidden = !kind;
+    el.className = kind || "";
+    $("strip-title").textContent = title || "";
+    $("strip-text").textContent = text || "";
+    $("strip-retry").textContent = retry || "";
+  }
+  function recordsStatus(online, count) {
+    unsaved = count;
+    if (!online) {
+      clearTimeout(sentTimer);
+      waited = Math.max(waited, count);
+      strip("bad", words.offline, words.offlineText(count), words.retrying);
+      return;
+    }
+    if (count > 0) return;   // still sending
+    if (waited > 0) {
+      strip("good", words.sent(waited), "", "");
+      waited = 0;
+      clearTimeout(sentTimer);
+      sentTimer = setTimeout(function () { strip(null); }, 3000);
+    } else if ($("strip").className === "bad") strip(null);
+  }
+  // Leaving with entries only this window holds: the browser asks first.
+  window.addEventListener("beforeunload", function (event) {
+    if (unsaved > 0) { event.preventDefault(); event.returnValue = ""; }
+  });
+
   function refusedNotice(who) {
     if (who.revoked) notice(words.revoked, words.revokedText); else notice(words.refused, words.refusedText);
   }
@@ -86,7 +123,9 @@
     frame.hidden = false;
     // The application's page says at once when the server refuses it (an invitation taken back) — ask why and say so.
     window.addEventListener("message", function (event) {
-      if (event.source !== frame.contentWindow || !event.data || event.data.bohmRecords !== "refused") return;
+      if (event.source !== frame.contentWindow || !event.data) return;
+      if (event.data.bohmRecords === "status") { recordsStatus(event.data.online !== false, Number(event.data.unsaved) || 0); return; }
+      if (event.data.bohmRecords !== "refused") return;
       me().then(function (again) { if (again.refused) refusedNotice(again); }, function () { /* out of reach: the next look says */ });
     });
     // Who else is looking, now and then.

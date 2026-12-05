@@ -96,6 +96,50 @@ internal static class RecordsEndpoint
     }
 
     /// <summary>The script that gives the page <c>window.bohmRecords</c>, seeded with <paramref name="page"/>.</summary>
+    // What the records channel says to the person itself — the card shown when someone else changed a record first. {0} is a name
+    // or a record's first text. The page's language picks the set; English otherwise.
+    private static readonly JsonObject CardWords = new()
+    {
+        ["ko"] = Words(
+            editedFirst: "{0} 님이 이 기록을 먼저 고쳤습니다", editedBeforeRemove: "{0} 님이 이 기록을 먼저 고쳐, 아직 지우지 않았습니다",
+            removedFirst: "{0} 님이 이 기록을 먼저 지웠습니다", removedFirstSomeone: "다른 분이 이 기록을 먼저 지웠습니다",
+            whichOf: "«{0}» — 두 분이 같은 기록을 다르게 바꿨습니다. 어느 쪽을 남길까요?", which: "두 분이 같은 기록을 다르게 바꿨습니다. 어느 쪽을 남길까요?",
+            theirs: "{0} 님", someone: "다른 분", mine: "내 입력 · 아직 저장 안 됨", removed: "(지움)",
+            keepTheirs: "{0} 님 것 남기기", keepRemoved: "지운 대로 두기", keepRecord: "지우지 않고 두기",
+            useMine: "내 것으로 바꾸기", restoreMine: "내 것으로 되살리기", removeAnyway: "그래도 지우기"),
+        ["en"] = Words(
+            editedFirst: "{0} changed this record first", editedBeforeRemove: "{0} changed this record first, so it was not removed",
+            removedFirst: "{0} removed this record first", removedFirstSomeone: "Someone removed this record first",
+            whichOf: "“{0}” — you both changed the same record differently. Which one should stay?", which: "You both changed the same record differently. Which one should stay?",
+            theirs: "{0}", someone: "Someone else", mine: "Yours · not saved yet", removed: "(removed)",
+            keepTheirs: "Keep {0}’s", keepRemoved: "Leave it removed", keepRecord: "Keep the record",
+            useMine: "Use mine", restoreMine: "Bring mine back", removeAnyway: "Remove anyway"),
+        ["ja"] = Words(
+            editedFirst: "{0}さんがこの記録を先に変更しました", editedBeforeRemove: "{0}さんがこの記録を先に変更したため、まだ削除していません",
+            removedFirst: "{0}さんがこの記録を先に削除しました", removedFirstSomeone: "ほかの人がこの記録を先に削除しました",
+            whichOf: "「{0}」— 同じ記録をお二人が違う内容に変更しました。どちらを残しますか？", which: "同じ記録をお二人が違う内容に変更しました。どちらを残しますか？",
+            theirs: "{0}さん", someone: "ほかの人", mine: "自分の入力 · まだ保存されていません", removed: "（削除）",
+            keepTheirs: "{0}さんの内容を残す", keepRemoved: "削除のままにする", keepRecord: "削除せずに残す",
+            useMine: "自分の内容にする", restoreMine: "自分の内容で戻す", removeAnyway: "それでも削除する"),
+        ["zh"] = Words(
+            editedFirst: "{0} 先修改了这条记录", editedBeforeRemove: "{0} 先修改了这条记录，因此尚未删除",
+            removedFirst: "{0} 先删除了这条记录", removedFirstSomeone: "其他人先删除了这条记录",
+            whichOf: "“{0}”— 你们把同一条记录改成了不同的内容。保留哪一个？", which: "你们把同一条记录改成了不同的内容。保留哪一个？",
+            theirs: "{0}", someone: "其他人", mine: "我的输入 · 尚未保存", removed: "（已删除）",
+            keepTheirs: "保留 {0} 的", keepRemoved: "保持删除", keepRecord: "保留这条记录",
+            useMine: "改用我的", restoreMine: "用我的恢复", removeAnyway: "仍然删除"),
+    };
+
+    private static JsonObject Words(string editedFirst, string editedBeforeRemove, string removedFirst, string removedFirstSomeone, string whichOf,
+        string which, string theirs, string someone, string mine, string removed, string keepTheirs, string keepRemoved, string keepRecord,
+        string useMine, string restoreMine, string removeAnyway) => new()
+    {
+        ["editedFirst"] = editedFirst, ["editedBeforeRemove"] = editedBeforeRemove, ["removedFirst"] = removedFirst,
+        ["removedFirstSomeone"] = removedFirstSomeone, ["whichOf"] = whichOf, ["which"] = which, ["theirs"] = theirs, ["someone"] = someone,
+        ["mine"] = mine, ["removed"] = removed, ["keepTheirs"] = keepTheirs, ["keepRemoved"] = keepRemoved, ["keepRecord"] = keepRecord,
+        ["useMine"] = useMine, ["restoreMine"] = restoreMine, ["removeAnyway"] = removeAnyway,
+    };
+
     public static string Script(string endpoint, IReadOnlyDictionary<string, string> headers, string credentials, string tab, string me, RecordPage page, string? keyFromHash = null)
     {
         var boot = new JsonObject
@@ -108,6 +152,7 @@ internal static class RecordsEndpoint
             ["keyFromHash"] = keyFromHash,
             ["seq"] = page.Seq,
             ["records"] = new JsonArray(page.Changes.Select(r => (JsonNode)r.ToWire()).ToArray()),
+            ["words"] = CardWords.DeepClone(),
         };
         // The default encoder escapes every non-ASCII character and the HTML-sensitive ones, so no value closes the script element.
         return ScriptTemplate.Value.Replace("__BOHM_RECORDS_BOOT__", boot.ToJsonString(Wire), StringComparison.Ordinal);

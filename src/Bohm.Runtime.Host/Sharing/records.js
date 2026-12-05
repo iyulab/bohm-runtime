@@ -12,7 +12,9 @@
 //
 // Delivery: at most one write request is in flight; every operation carries a per-page number and stays unacknowledged until
 // the ledger confirms it, so sending again is always safe. A change made from a record that someone else changed meanwhile is
-// not applied: the page is told ("bohm-records-conflict") and shows the record as it now stands.
+// not applied: the page is told ("bohm-records-conflict", cancelable) and shows the record as it now stands. Unless the page
+// takes the event (preventDefault), a card asks the person which value to keep, theirs or the other person's - never a silent
+// overwrite either way.
 //
 // This file must stay ASCII: it is spliced into documents of any ASCII-compatible encoding.
 (function () {
@@ -50,6 +52,19 @@
   var listeners = new Map();         // collection -> Set(fn)
   var dirty = new Set();
   var notifyScheduled = false;
+  var was = new Map();               // operation number -> the record's value it was made from (what the person changed)
+
+  // What this script itself says to the person (the conflict card), in their language: words come with the boot.
+  var words = (function () {
+    var all = boot.words || {};
+    var lang = String(window.navigator.language || "").slice(0, 2).toLowerCase();
+    return all[lang] || all.en || {};
+  })();
+  function say(name) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    var w = words[name];
+    return typeof w === "string" ? w.replace(/\{(\d)\}/g, function (_, i) { return String(args[+i]); }) : name;
+  }
 
   function key(c, id) { return c + "\u0000" + id; }
   (boot.records || []).forEach(function (s) { server.set(key(s.c, s.id), s); });
@@ -115,7 +130,10 @@
   }
 
   function status() {
-    window.dispatchEvent(new CustomEvent("bohm-records-status", { detail: { online: online, unsaved: unacked.length, refused: refused } }));
+    var detail = { online: online, unsaved: unacked.length, refused: refused };
+    window.dispatchEvent(new CustomEvent("bohm-records-status", { detail: detail }));
+    // On a company server the page that frames this one says when the server is out of reach and how much waits to be sent.
+    try { if (window.parent !== window) window.parent.postMessage({ bohmRecords: "status", online: online, unsaved: unacked.length }, "*"); } catch (e) { /* nobody to tell */ }
   }
 
   // 401 / 403: not a network failure to wait out but an answer. Stop asking, and tell the page that framed this one (on a company
@@ -137,7 +155,8 @@
     var s = server.get(k);
     var before = local.get(k);
     var op = { n: ++n, c: c, id: id, base: before ? before.base : (s ? s.rev : 0), v: v };
-    local.set(k, { c: c, id: id, v: v, base: op.base, n: op.n, at: new Date().toISOString() });
+    was.set(op.n, before ? before.was : (s ? copy(s.v) : null));
+    local.set(k, { c: c, id: id, v: v, base: op.base, n: op.n, at: new Date().toISOString(), was: was.get(op.n) });
     unacked.push(op);
     changed(c);
     status();
@@ -181,10 +200,12 @@
       var conflict = conflictsByN.get(op.n);
       if (conflict) {
         if (conflict.current) take(conflict.current);
-        window.dispatchEvent(new CustomEvent("bohm-records-conflict", {
-          detail: { collection: op.c, id: op.id, current: conflict.current ? view(conflict.current, null) : null, yours: copy(op.v) }
-        }));
+        var detail = { collection: op.c, id: op.id, current: conflict.current ? view(conflict.current, null) : null, yours: copy(op.v), was: copy(was.get(op.n)),
+          by: conflict.current ? conflict.current.by : null, at: conflict.current ? conflict.current.at : null };
+        var told = new CustomEvent("bohm-records-conflict", { detail: detail, cancelable: true });
+        if (window.dispatchEvent(told)) ask(detail);
       }
+      was.delete(op.n);
       touched.add(op.c);
       return false;
     });
@@ -254,6 +275,122 @@
   }
   window.addEventListener("pagehide", flushOnLeave);
   document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") flushOnLeave(); });
+
+  // The conflict card: someone else changed the record first. Both values side by side; the other person's stands until the
+  // person chooses theirs, which is then written from the record as it now is. One card at a time.
+  var asking = [];
+  function ask(detail) {
+    asking.push(detail);
+    if (asking.length === 1) card(detail);
+  }
+  function next() {
+    asking.shift();
+    if (asking.length > 0) card(asking[0]);
+  }
+  function text(v) {
+    if (v === null || v === undefined || v === "") return "\u2014";
+    return typeof v === "object" ? JSON.stringify(v) : String(v);
+  }
+  function label(values) {
+    for (var i = 0; i < values.length; i++) {
+      var v = values[i];
+      if (!v) continue;
+      var names = Object.keys(v);
+      for (var j = 0; j < names.length; j++) if (typeof v[names[j]] === "string" && v[names[j]].trim() && names[j].charAt(0) !== "_") return v[names[j]].trim();
+    }
+    return "";
+  }
+  function plain(v) {
+    if (!v) return null;
+    var out = {};
+    Object.keys(v).forEach(function (name) { if (name.charAt(0) !== "_") out[name] = v[name]; });
+    return out;
+  }
+  function changes(from, to, other) {
+    // The fields where the two people disagree, each as "was -> now" from this side.
+    var names = Object.keys(Object.assign({}, from || {}, to || {}, other || {})).filter(function (name) {
+      return JSON.stringify((to || {})[name]) !== JSON.stringify((other || {})[name]);
+    });
+    if (!to) return [say("removed")];
+    return names.slice(0, 4).map(function (name) {
+      var a = from ? from[name] : undefined, b = to[name];
+      return JSON.stringify(a) === JSON.stringify(b) ? text(b) : text(a) + " \u2192 " + text(b);
+    });
+  }
+  function card(detail) {
+    var theirs = plain(detail.current), mine = plain(detail.yours), before = plain(detail.was);
+    var who = detail.by || "";
+    var at = detail.at ? new Date(detail.at) : null;
+    var host = document.createElement("div");
+    host.setAttribute("data-bohm-records-card", "");
+    var root = host.attachShadow ? host.attachShadow({ mode: "open" }) : host;
+    var style = document.createElement("style");
+    style.textContent =
+      ":host{all:initial}" +
+      ".dim{position:fixed;inset:0;background:rgba(20,18,14,.28);z-index:2147483646}" +
+      ".card{position:fixed;left:50%;top:96px;transform:translateX(-50%);width:min(560px,calc(100vw - 32px));box-sizing:border-box;" +
+      "background:#fff;color:#1f1d1a;border-radius:14px;box-shadow:0 10px 30px rgba(20,18,14,.18),0 0 0 1px rgba(20,18,14,.06);" +
+      "padding:18px 20px;display:grid;gap:12px;z-index:2147483647;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}" +
+      "h3{margin:0;font-size:16px}p{margin:0;color:#57534e}" +
+      ".cmp{display:grid;grid-template-columns:1fr 1fr;gap:10px}" +
+      ".cmp>div{border:1px solid #e7e5e4;border-radius:10px;padding:10px 12px;display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}" +
+      ".cmp>div.mine{border-color:#3b6fb6;box-shadow:0 0 0 2px rgba(59,111,182,.15)}" +
+      ".k{font-size:12px;color:#78716c}.acts{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}" +
+      "button{font:inherit;border:1px solid #d6d3d1;background:#fff;color:inherit;border-radius:8px;padding:6px 14px;cursor:pointer}" +
+      "button.primary{background:#3b6fb6;border-color:#3b6fb6;color:#fff}";
+    var dim = document.createElement("div");
+    dim.className = "dim";
+    var box = document.createElement("div");
+    box.className = "card";
+    box.setAttribute("role", "alertdialog");
+    var title = document.createElement("h3");
+    title.textContent = !theirs ? (who ? say("removedFirst", who) : say("removedFirstSomeone")) : !mine ? say("editedBeforeRemove", who) : say("editedFirst", who);
+    var lead = document.createElement("p");
+    var name = label([before, theirs, mine]);
+    lead.textContent = (name ? say("whichOf", name) : say("which"));
+    box.setAttribute("aria-label", title.textContent);
+    var cmp = document.createElement("div");
+    cmp.className = "cmp";
+    function side(cls, heading, lines) {
+      var d = document.createElement("div");
+      d.className = cls;
+      var k = document.createElement("span");
+      k.className = "k";
+      k.textContent = heading;
+      d.appendChild(k);
+      lines.forEach(function (line) { var b = document.createElement("b"); b.textContent = line; d.appendChild(b); });
+      return d;
+    }
+    var time = at && !isNaN(at) ? " \u00b7 " + at.toLocaleTimeString() : "";
+    cmp.appendChild(side("theirs", (who ? say("theirs", who) : say("someone")) + time, theirs ? changes(before, theirs, mine) : [say("removed")]));
+    cmp.appendChild(side("mine", say("mine"), changes(before, mine, theirs)));
+    var acts = document.createElement("div");
+    acts.className = "acts";
+    var keep = document.createElement("button");
+    keep.type = "button";
+    keep.textContent = !theirs ? say("keepRemoved") : !mine ? say("keepRecord") : say("keepTheirs", who);
+    var use = document.createElement("button");
+    use.type = "button";
+    use.className = "primary";
+    use.textContent = !theirs ? say("restoreMine") : !mine ? say("removeAnyway") : say("useMine");
+    function close() { if (host.parentNode) host.parentNode.removeChild(host); next(); }
+    keep.onclick = close;
+    use.onclick = function () {
+      if (mine) put(detail.collection, Object.assign({ _id: detail.id }, mine)); else remove(detail.collection, detail.id);
+      close();
+    };
+    acts.appendChild(keep);
+    acts.appendChild(use);
+    box.appendChild(title);
+    box.appendChild(lead);
+    box.appendChild(cmp);
+    box.appendChild(acts);
+    root.appendChild(style);
+    root.appendChild(dim);
+    root.appendChild(box);
+    (document.body || document.documentElement).appendChild(host);
+    setTimeout(function () { use.focus(); }, 0);
+  }
 
   Object.defineProperty(window, "bohmRecords", {
     value: Object.freeze({
