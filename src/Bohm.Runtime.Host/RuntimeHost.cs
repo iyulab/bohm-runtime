@@ -139,6 +139,12 @@ public sealed record RuntimeHostOptions
     /// <summary>Replaces the network for asset fetching — for tests.</summary>
     public Func<HttpMessageHandler>? AssetHttpHandler { get; init; }
 
+    /// <summary>
+    /// Runs this runtime as an organization's server, also listening on the network (see <see cref="Sharing.CompanyServerOptions"/>).
+    /// <see langword="null"/> (the default): loopback only.
+    /// </summary>
+    public Sharing.CompanyServerOptions? Server { get; init; }
+
     /// <summary>Replaces the network for reading sites' robots.txt — for tests.</summary>
     public Func<HttpMessageHandler>? RobotsHttpHandler { get; init; }
 }
@@ -195,7 +201,23 @@ public static class RuntimeHost
     {
         ArgumentNullException.ThrowIfNull(options);
         var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, options.Port ?? HostAddress.Read(options.DataRoot) ?? 0));
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.Listen(IPAddress.Loopback, options.Port ?? HostAddress.Read(options.DataRoot) ?? 0);
+            // The network listener marks what it accepts, so its requests are told from loopback ones by how they arrived — never by
+            // the Host header they carry, which anyone on the network can set to an application's loopback name.
+            if (options.Server is { } server)
+                kestrel.Listen(server.Address, server.Port, listen =>
+                {
+                    listen.Use(next => connection =>
+                    {
+                        Sharing.CompanyServer.Mark(connection);
+                        return next(connection);
+                    });
+                    if (server.Https)
+                        listen.UseHttps(System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPemFile(server.CertificatePath!, server.KeyPath));
+                });
+        });
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(new AdoptionCatalog(options.DataRoot));
         builder.Services.AddSingleton(options.Vault ?? DefaultVault());
@@ -242,6 +264,10 @@ public static class RuntimeHost
         builder.Services.AddSingleton<Extensions.ApprovalBook>();
         builder.Services.AddSingleton<Llm.AgentModel>();
         builder.Services.AddSingleton<Llm.ImageInput>();
+        builder.Services.AddSingleton<Sharing.CompanyServerClient>();
+        builder.Services.AddHttpClient(Sharing.CompanyServerClient.ClientName, client => client.Timeout = TimeSpan.FromSeconds(5))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
+        if (options.Server is not null) builder.Services.AddSingleton<Sharing.CompanyServer>();
         // Every endpoint needs a registered caller unless it is named open; the shell is the only one.
         var callers = new LoopbackCredentials();
         if (options.ControlSecret is { } secret) callers.Register(secret, ShellCaller);
@@ -255,6 +281,13 @@ public static class RuntimeHost
         var app = builder.Build();
         // Code an application could not cache with no internet is fetched again when the network comes back.
         if (options.FetchAssetsOnAdoption) app.Services.GetRequiredService<AssetFetcher>().WatchNetwork();
+        // What arrives on the network listener is answered by the company server alone, before anything below can see it.
+        if (options.Server is not null)
+        {
+            var companyServer = app.Services.GetRequiredService<Sharing.CompanyServer>();
+            app.MapWhen(Sharing.CompanyServer.IsNetworkConnection, network => network.Run(companyServer.HandleAsync));
+        }
+
         // A request naming any host but this computer's own — including a public name rebound to the loopback
         // address — is refused. Names under .localhost are this computer's (browsers resolve them themselves):
         // the applications and the previews live there.
@@ -361,8 +394,19 @@ public static class RuntimeHost
     public static int ListeningPort(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
+        // The loopback listener is bound first (see Build), so its address is listed first.
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         return new Uri(address).Port;
+    }
+
+    /// <summary>The port the company server's network listener is on, when the runtime runs as one.</summary>
+    public static int? NetworkPort(this WebApplication app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        // Bound second, after the loopback listener (see Build).
+        if (app.Services.GetService<Sharing.CompanyServer>() is null) return null;
+        var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.ElementAtOrDefault(1);
+        return address is null ? null : int.Parse(address[(address.LastIndexOf(':') + 1)..].TrimEnd('/'), System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>The address an adopted application is served at.</summary>

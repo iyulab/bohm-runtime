@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bohm</title>
+<style>
+  :root {
+    --surface: oklch(0.97 0.004 91); --raised: #fff; --sunken: oklch(0.946 0.007 89);
+    --fg: oklch(0.227 0.004 85); --muted: oklch(0.444 0.011 78);
+    --border: oklch(0.91 0.01 87); --accent: oklch(0.453 0.137 358);
+    --trust: oklch(0.479 0.08 161); --trust-soft: oklch(0.946 0.013 160);
+    --warning: oklch(0.48 0.11 60); --warning-soft: oklch(0.955 0.06 92); --warning-line: oklch(0.85 0.09 85);
+    --danger: oklch(0.52 0.2 33); --danger-soft: oklch(0.95 0.04 30);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.55 system-ui, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; color: var(--fg); background: var(--surface); word-break: keep-all; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 28px; border-bottom: 1px solid var(--border); background: var(--raised); }
+  header .mark { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); }
+  header .who { font-weight: 600; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  header .pill { margin-left: auto; font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--trust-soft); color: var(--trust); }
+  main { max-width: 860px; margin: 28px auto; padding: 0 24px; display: grid; gap: 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .card { background: var(--raised); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; }
+  .row { display: flex; gap: 12px; align-items: flex-start; padding: 6px 0; }
+  .row .ok { color: var(--trust); width: 18px; flex: none; }
+  .row .warn { color: var(--warning); width: 18px; flex: none; }
+  .row b { display: block; }
+  .row span.note { color: var(--muted); font-size: 13px; }
+  .code { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+  .code output { font: 600 20px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 0.04em; padding: 10px 14px; background: var(--sunken); border-radius: 10px; }
+  button { font: inherit; padding: 7px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--raised); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .warnbox { background: var(--warning-soft); border: 1px solid var(--warning-line); border-radius: 10px; padding: 10px 14px; font-size: 13px; }
+  .err { background: var(--danger-soft); color: var(--danger); border-radius: 10px; padding: 10px 14px; }
+  ul.people { list-style: none; margin: 0; padding: 0; }
+  ul.people li { padding: 6px 0; border-top: 1px solid var(--border); display: flex; justify-content: space-between; }
+  ul.people li:first-child { border-top: 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="mark"></div>
+  <div><div class="who" data-t="title"></div><div class="meta" id="meta"></div></div>
+  <div class="pill" data-t="lanOnly"></div>
+</header>
+<main>
+  <section id="locked" class="card" hidden>
+    <h1 data-t="lockedTitle"></h1>
+    <p data-t="lockedBody"></p>
+  </section>
+  <div id="failed" class="err" hidden></div>
+  <section id="admin" hidden>
+    <div style="display:grid;gap:16px">
+      <div>
+        <h1 data-t="ready"></h1>
+        <div class="muted" data-t="readyNote"></div>
+      </div>
+      <div class="card">
+        <div class="row"><span class="ok">✓</span><div><b data-t="installTitle"></b><span class="note" data-t="installNote"></span></div></div>
+        <div class="row" id="https-ok"><span class="ok">✓</span><div><b data-t="httpsTitle"></b><span class="note" data-t="httpsNote"></span></div></div>
+        <div class="row" id="https-no"><span class="warn">!</span><div><b data-t="httpTitle"></b><span class="note" data-t="httpNote"></span></div></div>
+        <div class="row"><span class="ok">✓</span><div><b data-t="portTitle"></b><span class="note" id="port-note"></span></div></div>
+      </div>
+      <div class="card">
+        <h2 data-t="codeTitle"></h2>
+        <div class="muted" data-t="codeNote"></div>
+        <div class="code">
+          <output id="code"></output>
+          <button class="primary" id="copy" data-t="copy"></button>
+          <button id="renew" data-t="renew"></button>
+          <span class="muted" id="copied" hidden data-t="copied"></span>
+        </div>
+        <div class="muted" id="expires" style="margin-top:8px"></div>
+      </div>
+      <div class="card">
+        <h2 data-t="peopleTitle"></h2>
+        <div class="muted" id="people-empty" data-t="peopleEmpty"></div>
+        <ul class="people" id="people"></ul>
+      </div>
+      <div class="card">
+        <h2 data-t="appsTitle"></h2>
+        <div class="muted" data-t="appsEmpty"></div>
+      </div>
+      <div class="card">
+        <h2 data-t="keepsTitle"></h2>
+        <div class="row"><span class="ok">✓</span><div data-t="keepsData"></div></div>
+        <div class="row"><span class="ok">✓</span><div data-t="keepsOut"></div></div>
+        <div class="row"><span class="ok">✓</span><div data-t="keepsAi"></div></div>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="/__share/admin.js"></script>
+</body>
+</html>

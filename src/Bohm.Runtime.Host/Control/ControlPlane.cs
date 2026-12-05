@@ -225,6 +225,10 @@ internal static partial class ControlPlane
                 await WriteAsync(response, View(result, port, canRevert: false), cancel).ConfigureAwait(false);
                 break;
 
+            case (_, ["sharing", "server"]):
+                await context.RequestServices.GetRequiredService<Sharing.CompanyServerClient>().HandleAsync(context).ConfigureAwait(false);
+                break;
+
             case ("POST", ["registries", "read"]):
                 await ReadRegistryAsync(context, catalog, cancel).ConfigureAwait(false);
                 break;

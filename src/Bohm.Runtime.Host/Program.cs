@@ -27,6 +27,11 @@ using TauriKit.Sidecar.Loopback;
 // --company-model-endpoint and --company-model are the older way to list one server and one model —
 // its OpenAI-compatible base address and the model's name. Given together or not at all, and not
 // together with --company-models.
+// --server <port> runs the runtime as an organization's server: it also listens on that port on every address of this computer,
+// where colleagues reach the applications people share and desktop runtimes connect with a connection code (the control API and
+// applications' loopback origins stay on the loopback interface). It turns off everything that would reach outside the company
+// network — MCP servers, the Bohm account, AI providers, fetching applications' code — and prints the administration address on
+// standard error. --server-name names it; --tls-cert and --tls-key (PEM files) make that listener speak HTTPS.
 // --no-mcp turns MCP servers off for this run (an administrator's policy): none is listed, connected or
 // offered to the AI, and the person cannot add one. --no-cloud turns the Bohm account off for this run (an administrator's
 // policy): BOHM_CLOUD is not read, the account cannot be chosen, and nothing is sent to the cloud.
@@ -48,7 +53,7 @@ using TauriKit.Sidecar.Loopback;
 // BOHM_VAULT_PREFIX (verification only) keeps the keys under that prefix in the Windows Credential
 // Manager or the macOS keychain instead of the person's (<name>.Bohm), so an automated check never reads, overwrites or deletes the person's keys
 // — and what a stopped check leaves behind is in its own space, not theirs.
-const string usage = "Usage: Bohm.Runtime.Host --data-root <directory> [--port <n>] [--parent-pid <pid>] [--llama-server <path>] [--company-models <json> | --company-model-endpoint <url> --company-model <name>] [--no-mcp] [--no-cloud] [--no-remote-providers]";
+const string usage = "Usage: Bohm.Runtime.Host --data-root <directory> [--port <n>] [--parent-pid <pid>] [--llama-server <path>] [--company-models <json> | --company-model-endpoint <url> --company-model <name>] [--no-mcp] [--no-cloud] [--no-remote-providers] [--server <port> [--server-name <name>] [--tls-cert <pem> --tls-key <pem>]]";
 // What --help prints: the comment above, short — what someone running the runtime by hand needs to get to a first request.
 const string help = usage + """
 
@@ -62,6 +67,11 @@ const string help = usage + """
       --company-models <json>    The organization's model servers and models (an administrator's policy).
       --company-model-endpoint <url> --company-model <name>
                                  The older way to name one such server and model.
+      --server <port>            Run as an organization's server: also listen on that port on the network, with nothing
+                                 that reaches outside it. The administration address is printed at start.
+      --server-name <name>       What people see the server called.
+      --tls-cert <pem> --tls-key <pem>
+                                 The organization's certificate and key: the network listener speaks HTTPS.
       --no-mcp                   Turn MCP servers off for this run.
       --no-cloud                 Turn the Bohm account off for this run: nothing is sent to its cloud.
       --no-remote-providers      Allow no AI provider but the servers in --company-models (and the model on this
@@ -118,6 +128,8 @@ if (cloudNote is not null)
 string? companyEndpoint = null;
 string? companyModelName = null;
 string? companyModelsJson = null;
+int? serverPort = null;
+string? serverName = null, tlsCert = null, tlsKey = null;
 for (var i = 0; i < args.Length - 1; i++)
 {
     switch (args[i])
@@ -129,6 +141,10 @@ for (var i = 0; i < args.Length - 1; i++)
         case "--company-model-endpoint": companyEndpoint = args[++i]; break;
         case "--company-model": companyModelName = args[++i]; break;
         case "--company-models": companyModelsJson = args[++i]; break;
+        case "--server": serverPort = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
+        case "--server-name": serverName = args[++i]; break;
+        case "--tls-cert": tlsCert = args[++i]; break;
+        case "--tls-key": tlsKey = args[++i]; break;
     }
 }
 
@@ -136,7 +152,9 @@ Bohm.Runtime.Host.Llm.CompanyModelOptions? companyModel = null;
 if (dataRoot is null
     || (companyEndpoint ?? companyModelName) is not null
         && (companyModelsJson is not null
-            || !Bohm.Runtime.Host.Llm.CompanyModelOptions.TryCreate(companyEndpoint, companyModelName, out companyModel)))
+            || !Bohm.Runtime.Host.Llm.CompanyModelOptions.TryCreate(companyEndpoint, companyModelName, out companyModel))
+    || (tlsCert is null) != (tlsKey is null)
+    || serverPort is < 0 or > 65535)
 {
     await Console.Error.WriteLineAsync(usage);
     await Console.Error.WriteLineAsync("Run with --help for what each option and environment variable does.");
@@ -190,16 +208,28 @@ if (dataRootWriter is null)
 // Per-request lines from ASP.NET Core are kept at Warning (its usual production level): the caller
 // polls the control API every few seconds, so at Information an idle runtime grows its log for as long
 // as it runs.
+// A company server reaches nothing outside the company network: what would is off, whatever else was asked.
+var server = serverPort is { } networkPort
+    ? new Bohm.Runtime.Host.Sharing.CompanyServerOptions { Port = networkPort, Name = serverName, CertificatePath = tlsCert, KeyPath = tlsKey }
+    : null;
+if (server is not null)
+{
+    llamaServer = null;
+    cloudEndpoint = null;
+}
+
 var started = await RuntimeHost.StartAsync(new RuntimeHostOptions
 {
+    Server = server,
+    FetchAssetsOnAdoption = server is null,
     DataRoot = dataRoot,
     Port = port,
     ControlSecret = controlSecret,
     LlamaServerPath = llamaServer,
     SpeechRuntimeDirectory = speechRuntime,
     CompanyModels = companyModels,
-    McpAllowed = !args.Contains("--no-mcp"),
-    RemoteProvidersAllowed = !args.Contains("--no-remote-providers"),
+    McpAllowed = server is null && !args.Contains("--no-mcp"),
+    RemoteProvidersAllowed = server is null && !args.Contains("--no-remote-providers"),
     LlmEndpoints = llmEndpoints.Count > 0 ? llmEndpoints : null,
     ReviewModel = reviewModel,
     CloudEndpoint = cloudEndpoint,
@@ -234,6 +264,15 @@ await using var app = started.App;
 Console.WriteLine(LoopbackHost.ReadyLine(RuntimeHost.ReadyPrefix, started.Port, started.PreviousPort is { } previous
     ? [new("previousPort", previous.ToString(CultureInfo.InvariantCulture))]
     : null));
+if (server is not null)
+{
+    var scheme = server.CertificatePath is null ? "http" : "https";
+    var networkAt = app.NetworkPort();
+    var token = app.Services.GetRequiredService<Bohm.Runtime.Host.Sharing.CompanyServer>().AdminToken;
+    await Console.Error.WriteLineAsync($"Bohm company server is listening on port {networkAt} of this computer's network addresses.");
+    await Console.Error.WriteLineAsync($"Administration address — open it in a browser on the company network: {scheme}://<this server's address>:{networkAt}/#{token}");
+}
+
 await app.WaitForShutdownAsync();
 return 0;
 
