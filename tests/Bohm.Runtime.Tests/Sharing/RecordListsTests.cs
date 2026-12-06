@@ -19,4 +19,19 @@ public sealed class RecordListsTests
         Assert.Equal([("library", "items", false, 2), ("loans", "loans", true, 1), ("shop", "shop.loans", true, 1)],
             lists.Select(l => (l.Key, l.Collection, l.Whole, l.Records.Count)));
     }
+
+    [Fact]
+    public void Records_kept_as_an_object_keyed_by_id_are_a_list_and_each_key_becomes_the_record_s_id_but_settings_grouped_by_topic_are_not()
+    {
+        var lists = RecordLists.Find(new Dictionary<string, string>
+        {
+            ["loanMap"] = """{"l1":{"book":"모모","who":"김철수"},"l2":{"book":"코스모스","who":"이영희"}}""",
+            ["app"] = """{"data":{"rooms":{"r-1":{"name":"1번"},"r-2":{"name":"2번"}}},"view":"week"}""",
+            ["prefs"] = """{"colors":{"bg":"#fff","fg":"#000"},"font":{"size":14}}""",
+        });
+
+        Assert.Equal([("app", "rooms", false, true), ("loanMap", "loanMap", true, true)], lists.Select(l => (l.Key, l.Collection, l.Whole, l.Keyed)));
+        Assert.Equal(["l1", "l2"], lists[1].Records.Select(r => (string?)r["_id"]));
+        Assert.Equal("data.rooms", lists[0].Property);
+    }
 }

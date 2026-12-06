@@ -54,9 +54,30 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
         var ownerKey = NewName(32);
         var app = new SharedApp(slug, title, Hash(ownerKey), ownerName, time.GetUtcNow(), revision, []);
         await LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(HtmlPath(slug), html, cancel).ConfigureAwait(false);
+        // Each record keeps who wrote it and when, as it was sent (an application shared again carries them); without them, the owner now.
         var ledger = await LedgerAsync(slug).ConfigureAwait(false);
+        var now = time.GetUtcNow();
+        var states = new List<RecordState>();
         foreach (var (collection, rows) in records)
-            await ledger.ImportAsync(collection, rows, ownerName, cancel).ConfigureAwait(false);
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                var order = states.Count + 1;
+                var id = row["_id"] is JsonValue given && given.TryGetValue<string>(out var text) && text.Length is > 0 and <= RecordLedger.MaxNameLength && ids.Add(text)
+                    ? text : "p" + order.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                ids.Add(id);
+                var by = row["_changedBy"] is JsonValue who && who.TryGetValue<string>(out var name) && !string.IsNullOrWhiteSpace(name) && name.Length <= 100 ? name : ownerName;
+                var at = row["_changedAt"] is JsonValue when && when.TryGetValue<string>(out var stamp)
+                    && DateTimeOffset.TryParse(stamp, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var parsed) && parsed <= now ? parsed : now;
+                var value = new JsonObject();
+                foreach (var (field, node) in row)
+                    if (!field.StartsWith('_')) value[field] = node?.DeepClone();
+                states.Add(new RecordState(collection, id, order, order, at, by, value));
+            }
+        }
+
+        await ledger.TakeInAsync(states, cancel).ConfigureAwait(false);
         await SaveAsync(app, cancel).ConfigureAwait(false);
         return (app, ownerKey);
     }

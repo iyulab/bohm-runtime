@@ -11,10 +11,11 @@ namespace Bohm.Runtime.Sharing;
 public static class RecordLists
 {
     /// <summary>
-    /// The lists <paramref name="items"/> keep whole, with their records, in key order: a key whose value is such an array, and
-    /// each property holding such an array (with at least one record) of a key whose value is an object — <c>{ "items": [ … ] }</c>,
-    /// the other common way to keep a list. Each list's records go to a collection named after the key, or after the property
-    /// when that name is not taken by another list (otherwise <c>key.property</c>).
+    /// The lists <paramref name="items"/> keep whole, with their records, in key order. A list is a collection of records written
+    /// back all at once: an array of objects, or an object whose every value is an object (records keyed by their id — the key
+    /// becomes the record's <c>_id</c>). It is the key's value, or a property of an object kept under the key (two levels deep at
+    /// most) — <c>{ "items": [ … ], "view": "all" }</c>. Each list's records go to a collection named after the key, or after the
+    /// property when that name is not taken by another list (otherwise <c>key.property</c>).
     /// </summary>
     public static IReadOnlyList<RecordList> Find(IReadOnlyDictionary<string, string> items)
     {
@@ -22,37 +23,75 @@ public static class RecordLists
         foreach (var (key, value) in items.OrderBy(i => i.Key, StringComparer.Ordinal))
         {
             if (key.Length is 0 or > RecordLedger.MaxNameLength || value.Length == 0 || value.TrimStart()[0] is not ('[' or '{')) continue;
+            JsonNode? root;
             try
             {
-                switch (JsonNode.Parse(value))
-                {
-                    case JsonArray array when Records(array) is { } records:
-                        lists.Add(new RecordList(key, records));
-                        break;
-                    case JsonObject holder:
-                        var held = holder.Where(p => p.Value is JsonArray { Count: > 0 } a && Records(a) is not null).ToList();
-                        // The key holds nothing but its lists: once they are records, nothing is left to write under it.
-                        var whole = held.Count == holder.Count;
-                        foreach (var (property, node) in held)
-                            lists.Add(new RecordList(key, Records((JsonArray)node!)!, property, whole));
-                        break;
-                }
+                root = JsonNode.Parse(value);
             }
             catch (JsonException)
             {
-                // Not JSON: not a list.
+                continue;   // Not JSON: not a list.
             }
+
+            if (Records(root, top: true) is { } records)
+            {
+                lists.Add(new RecordList(key, records) { Keyed = root is JsonObject });
+                continue;
+            }
+
+            if (root is not JsonObject holder) continue;
+            foreach (var (property, records2, whole, keyed) in Held(holder, depth: 0))
+                lists.Add(new RecordList(key, records2, property, whole) { Keyed = keyed });
         }
 
         // A property's name is the collection's, unless another list has it.
         var taken = lists.Where(l => l.Property is null).Select(l => l.Key).ToList();
+        static string Name(RecordList l) => l.Property is null ? l.Key : l.Property[(l.Property.LastIndexOf('.') + 1)..];
         return [.. lists.Select(l => l.Property is null ? l
-            : l with { Collection = lists.Count(o => (o.Property ?? o.Key) == l.Property) > 1 || taken.Contains(l.Property) || (l.Key + "." + l.Property).Length > RecordLedger.MaxNameLength
-                ? (l.Key + "." + l.Property)[..Math.Min(RecordLedger.MaxNameLength, l.Key.Length + 1 + l.Property.Length)] : l.Property })];
+            : l with { Collection = lists.Count(o => Name(o) == Name(l)) > 1 || taken.Contains(Name(l)) || (l.Key + "." + l.Property).Length > RecordLedger.MaxNameLength
+                ? (l.Key + "." + l.Property)[..Math.Min(RecordLedger.MaxNameLength, l.Key.Length + 1 + l.Property.Length)] : Name(l) })];
     }
 
-    private static List<JsonObject>? Records(JsonArray array) =>
-        array.All(n => n is JsonObject) ? [.. array.Select(n => (JsonObject)n!.DeepClone())] : null;
+    // The lists an object holds in its properties (and theirs, one level down): with whether the object holds nothing else.
+    private static List<(string Property, List<JsonObject> Records, bool Whole, bool Keyed)> Held(JsonObject holder, int depth)
+    {
+        var found = new List<(string Property, List<JsonObject> Records, bool Keyed)>();
+        var whole = true;
+        foreach (var (property, node) in holder)
+        {
+            if (property.Length is 0 or > RecordLedger.MaxNameLength) { whole = false; continue; }
+            if (Records(node, top: false) is { } records) found.Add((property, records, node is JsonObject));
+            else if (depth == 0 && node is JsonObject inner && Held(inner, 1) is { Count: > 0 } deeper)
+            {
+                found.AddRange(deeper.Select(d => (property + "." + d.Property, d.Records, d.Keyed)));
+                whole &= deeper.All(d => d.Whole);
+            }
+            else whole = false;
+        }
+
+        return [.. found.Select(f => (f.Property, f.Records, whole, f.Keyed))];
+    }
+
+    // The records <paramref name="node"/> is a list of: an array of objects (an empty one too, as a key's own value), or an object
+    // of objects keyed by id — two or more sharing a field name (settings grouped by topic share none), or one under a key with a
+    // digit in it — none of which is itself a collection.
+    private static List<JsonObject>? Records(JsonNode? node, bool top) => node switch
+    {
+        JsonArray array when (top || array.Count > 0) && array.All(n => n is JsonObject) => [.. array.Select(n => (JsonObject)n!.DeepClone())],
+        JsonObject map when map.All(p => p.Value is JsonObject record && record.Count > 0 && !record.Any(f => IsCollection(f.Value)))
+            && (map.Count >= 2 && map.Select(p => ((JsonObject)p.Value!).Select(f => f.Key)).Aggregate((x, y) => x.Intersect(y, StringComparer.Ordinal)).Any()
+                || map.Count == 1 && map.First().Key.Any(char.IsAsciiDigit)) =>
+            [.. map.Select(p =>
+            {
+                var record = (JsonObject)p.Value!.DeepClone();
+                if (record["_id"] is not JsonValue) record["_id"] = p.Key;
+                return record;
+            })],
+        _ => null,
+    };
+
+    private static bool IsCollection(JsonNode? node) =>
+        node is JsonArray a && a.Count > 0 && a.All(n => n is JsonObject) || node is JsonObject o && o.Count >= 2 && o.All(p => p.Value is JsonObject);
 
     /// <summary>
     /// The records <paramref name="lists"/> would become, as a page would be given them before they are taken in: in order,
@@ -82,6 +121,9 @@ public static class RecordLists
 /// </summary>
 public sealed record RecordList(string Key, IReadOnlyList<JsonObject> Records, string? Property = null, bool Whole = true)
 {
+    /// <summary>Kept as an object of records keyed by their id, rather than an array.</summary>
+    public bool Keyed { get; init; }
+
     /// <summary>The collection its records go to.</summary>
     public string Collection { get; init; } = Property ?? Key;
 }

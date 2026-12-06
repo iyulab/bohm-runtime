@@ -71,6 +71,9 @@ internal static class AppSharing
                         {
                             var row = (JsonObject)r.Value!.DeepClone();
                             row["_id"] = r.Id;
+                            // Who wrote it stays with it — an application shared again, after its sharing ended, keeps its authors.
+                            row["_changedBy"] = r.By == RecordStores.Me ? connection.PersonName : r.By;
+                            row["_changedAt"] = r.At.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
                             return (JsonNode)row;
                         }).ToArray());
                 var title = adopted.Title ?? TitleOf(html) ?? "앱";

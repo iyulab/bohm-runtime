@@ -294,6 +294,17 @@ public sealed partial class AppSharingTests
             Assert.Equal("ended", (string?)refused.Body!["reason"]);
             Assert.Equal("박지민", (string?)refused.Body["by"]);
         }
+
+        // Shared again, each record still says who wrote it.
+        Assert.Equal(HttpStatusCode.OK, (await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing")).Status);
+        var (_, again) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "정하늘" });
+        var second = LinkShape().Match((string)again["invited"]!["link"]!);
+        using var read = new HttpRequestMessage(HttpMethod.Get, $"/__share/v1/apps/{second.Groups["slug"].Value}/records?since=0&wait=0");
+        read.Headers.Add("X-Bohm-Key", second.Groups["key"].Value);
+        read.Headers.Add("X-Bohm-Request", "1");
+        using var answer = await browser.SendAsync(read, Cancel);
+        var shared = ((JsonArray)JsonNode.Parse(await answer.Content.ReadAsStringAsync(Cancel))!["changes"]!).OfType<JsonObject>().ToList();
+        Assert.Equal([("어린 왕자", "박지민"), ("총, 균, 쇠", "한현우")], shared.Select(r => ((string?)r["v"]!["title"], (string?)r["by"])));
     }
 
     [Fact]
