@@ -18,6 +18,6 @@ internal static class RecordMigration
         if (app.Records.HasLedger) return;
         var ledger = await app.Records.LedgerAsync(cancel).ConfigureAwait(false);
         foreach (var list in RecordLists.Find(storage.GetItems()))
-            await ledger.ImportAsync(list.Key, list.Records, RecordStores.Me, cancel).ConfigureAwait(false);
+            await ledger.ImportAsync(list.Collection, list.Records, RecordStores.Me, cancel).ConfigureAwait(false);
     }
 }

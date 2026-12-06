@@ -286,8 +286,8 @@ internal static class AppSharing
             return new JsonObject
             {
                 ["state"] = "needs-records", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
-                ["lists"] = new JsonArray(lists.Select(l => (JsonNode)l.Key).ToArray()),
-                ["collections"] = Collections(lists.Select(l => (l.Key, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList()),
+                ["lists"] = new JsonArray([.. lists.Select(l => l.Key).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
+                ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList()),
             };
         var kept = app.Records.HasLedger ? (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).List() : [];
         return new JsonObject
