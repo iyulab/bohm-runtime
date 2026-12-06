@@ -417,6 +417,46 @@ public sealed partial class AppSharingTests
         Assert.False(File.Exists(Path.Combine(exported, "sharing.json")));
     }
 
+    // What goes with it is told in the person's words: the label the page puts on the control that writes a field — not the
+    // field's own name — «book · person · day» where the page says «책 제목 · 빌린 사람 · 빌린 날».
+    [Fact]
+    public async Task The_fields_that_go_with_it_are_named_as_the_page_labels_them()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync("""
+            <!doctype html><html><head><meta charset="utf-8"><title>대출 장부</title></head><body>
+            <label for="bookInput">책 제목</label><input id="bookInput">
+            <label>빌린 사람: <input name="person"></label>
+            <input id="day" type="date" aria-label="빌린 날">
+            <input id="extra" placeholder="메모">
+            <script>var loans = JSON.parse(localStorage.getItem("loans") || "[]");</script></body></html>
+            """);
+        var page = await desktop.LoadAsync(appId);
+        using (await desktop.PostStorageAsync(appId, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"book\":\"어린 왕자\",\"person\":\"김\",\"day\":\"12-01\",\"code\":\"A1\"}]"}]}""")) { }
+
+        var view = (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body;
+        var collection = view["collections"]![0]!;
+        Assert.Equal(["book", "person", "day", "code"], ((JsonArray)collection["fields"]!).Select(f => (string?)f));
+        Assert.Equal(["책 제목", "빌린 사람", "빌린 날", "code"], ((JsonArray)collection["labels"]!).Select(f => (string?)f));
+
+        // No label on the control: the header of the column its script draws it in.
+        var table = await desktop.AdoptAsync("""
+            <!doctype html><html><head><meta charset="utf-8"><title>비품</title></head><body>
+            <input id="item" placeholder="비품"><input id="day" type="date">
+            <table><thead><tr><th>비품</th><th>빌린 날</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+            <script>var rent = JSON.parse(localStorage.getItem("rent") || "[]");
+            rows.innerHTML = rent.map(l => '<tr><td>' + esc(l.item) + '</td><td>' + esc(l.day) + '</td><td><button>x</button></td></tr>').join('');</script></body></html>
+            """);
+        page = await desktop.LoadAsync(table);
+        using (await desktop.PostStorageAsync(table, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"rent","value":"[{\"item\":\"노트북\",\"day\":\"12-01\"}]"}]}""")) { }
+        var rent = (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{table}/sharing")).Body["collections"]![0]!;
+        Assert.Equal(["비품", "빌린 날"], ((JsonArray)rent["labels"]!).Select(f => (string?)f));
+    }
+
     [Fact]
     public async Task An_application_that_keeps_a_list_whole_is_not_shared_until_it_keeps_records_and_then_its_list_comes_in()
     {

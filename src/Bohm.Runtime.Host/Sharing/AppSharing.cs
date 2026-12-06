@@ -297,6 +297,7 @@ internal static class AppSharing
         var items = app.Storage.GetItems();
         var html = Encoding.UTF8.GetString(await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false));
         var stores = Bohm.Runtime.Adoption.PageCompatibility.OtherStores(html);
+        var labels = new FieldLabels(await catalog.GetCollectionsAsync(appId, cancel).ConfigureAwait(false), html);
         if (!AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && (RecordLists.KeepsInStorage(html) || items.Count > 0))
         {
             var lists = RecordLists.Find(items);
@@ -304,7 +305,7 @@ internal static class AppSharing
             {
                 ["state"] = "needs-records", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
                 ["lists"] = new JsonArray([.. lists.Select(l => l.Key).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
-                ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList()),
+                ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList(), labels),
                 ["unrecognized"] = new JsonArray([.. RecordLists.Unrecognized(items, lists).Select(k => (JsonNode)k)]),
                 ["stores"] = new JsonArray([.. stores.Select(k => (JsonNode)k)]),
             };
@@ -321,16 +322,24 @@ internal static class AppSharing
             // found. Said as such, never as no records.
             ["unseen"] = !AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && RecordLists.RunsScript(html),
             ["collections"] = Collections([.. kept.GroupBy(r => r.Collection, StringComparer.Ordinal)
-                .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))]),
+                .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))], labels),
         };
     }
 
-    /// <summary>What goes with the application: each collection, how many records, and the fields they have (in first-seen order).</summary>
-    private static JsonArray Collections(IReadOnlyList<(string Name, int Count, IEnumerable<string> Fields)> collections) =>
-        new([.. collections.Select(c => (JsonNode)new JsonObject
+    /// <summary>
+    /// What goes with the application: each collection, how many records, the fields they have (in first-seen order) and, beside them,
+    /// the person's name for each (<see cref="FieldLabels"/> — the field's own name where none is found).
+    /// </summary>
+    private static JsonArray Collections(IReadOnlyList<(string Name, int Count, IEnumerable<string> Fields)> collections, FieldLabels labels) =>
+        new([.. collections.Select(c =>
         {
-            ["name"] = c.Name, ["count"] = c.Count,
-            ["fields"] = new JsonArray([.. c.Fields.Where(f => !f.StartsWith('_')).Distinct(StringComparer.Ordinal).Take(8).Select(f => (JsonNode)f)]),
+            var fields = c.Fields.Where(f => !f.StartsWith('_')).Distinct(StringComparer.Ordinal).Take(8).ToList();
+            return (JsonNode)new JsonObject
+            {
+                ["name"] = c.Name, ["count"] = c.Count,
+                ["fields"] = new JsonArray([.. fields.Select(f => (JsonNode)f)]),
+                ["labels"] = new JsonArray([.. fields.Select(f => (JsonNode)(labels.Of(c.Name, f) ?? f))]),
+            };
         })]);
 
     // As the application's owner, by its owner's key: no connection of this computer's is needed — a computer the application was
