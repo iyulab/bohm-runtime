@@ -198,9 +198,21 @@ public sealed partial class AppSharingTests
         }
 
         using (var before = await AsColleagueAsync(HttpMethod.Get, $"/__share/v1/apps/{slug}/me")) Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+        using var first = await AsColleagueAsync(HttpMethod.Get, $"/__share/v1/apps/{slug}/records?since=0&wait=0");
+        var since = (long)JsonNode.Parse(await first.Content.ReadAsStringAsync(Cancel))!["seq"]!;
+        // The open page is waiting for news when the invitation is taken back.
+        var waiting = AsColleagueAsync(HttpMethod.Get, $"/__share/v1/apps/{slug}/records?since={since}&wait=20");
+        await Task.Delay(300, Cancel);
 
         var (status, view) = await ControlAsync(desktop, HttpMethod.Delete, $"/__control/apps/{appId}/sharing/people/{person}");
         Assert.Equal(HttpStatusCode.OK, status);
+        // What is added after that never reaches it: the waiting read ends there, refused, without news.
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d1", 1, "r8", 0, "거둔 뒤", "박지민"));
+        using (var ended = await waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, ended.StatusCode);
+            Assert.DoesNotContain("거둔 뒤", await ended.Content.ReadAsStringAsync(Cancel), StringComparison.Ordinal);
+        }
         Assert.Equal(["이영희"], ((JsonArray)view["people"]!).Select(p => (string?)p!["name"]));
 
         // The open page's next write and read, and the link opened again: refused, and the holder is told the invitation was taken back.

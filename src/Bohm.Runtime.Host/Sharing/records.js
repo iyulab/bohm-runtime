@@ -327,14 +327,26 @@
     if (v === null || v === undefined || v === "") return "\u2014";
     return typeof v === "object" ? JSON.stringify(v) : String(v);
   }
+  // What people call a record: a field named like a title or a name first, then any other text that is not an identifier
+  // (a field named id or ...Id, or one word of letters and digits such as a generated key).
   function label(values) {
-    for (var i = 0; i < values.length; i++) {
-      var v = values[i];
-      if (!v) continue;
-      var names = Object.keys(v);
-      for (var j = 0; j < names.length; j++) if (typeof v[names[j]] === "string" && v[names[j]].trim() && names[j].charAt(0) !== "_") return v[names[j]].trim();
-    }
-    return "";
+    var named = /^(title|name|subject|label|\uc81c\ubaa9|\uc774\ub984|\u984c\u540d|\u540d\u524d|\u6807\u9898|\u540d\u79f0)$/i;
+    var idName = /(^id$|^key$|^uuid$|Id$|_id$)/;
+    var idValue = /^(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_-]{8,}$/;
+    var pick = function (test) {
+      for (var i = 0; i < values.length; i++) {
+        var v = values[i];
+        if (!v) continue;
+        var names = Object.keys(v);
+        for (var j = 0; j < names.length; j++) {
+          var text = typeof v[names[j]] === "string" ? v[names[j]].trim() : "";
+          if (text && names[j].charAt(0) !== "_" && test(names[j], text)) return text;
+        }
+      }
+      return "";
+    };
+    return pick(function (name) { return named.test(name); })
+      || pick(function (name, text) { return !idName.test(name) && !idValue.test(text); });
   }
   function plain(v) {
     if (!v) return null;

@@ -219,6 +219,7 @@ internal sealed partial class CompanyServer
     {
         var request = context.Request;
         string author;
+        string? inviteId = null;
         if (request.Headers.ContainsKey(KeyHeader))
         {
             AllowFrame(context);
@@ -229,6 +230,7 @@ internal sealed partial class CompanyServer
             }
 
             author = invite.Name;
+            inviteId = invite.Id;
             if (HttpMethods.IsGet(request.Method)) Apps.Seen(slug, invite.Id);
         }
         else if (await OwnerAsync(request, slug, cancel).ConfigureAwait(false) is { } app)
@@ -241,7 +243,21 @@ internal sealed partial class CompanyServer
             return;
         }
 
-        await RecordsEndpoint.HandleAsync(context, new AuthoredLedger(await Apps.LedgerAsync(slug).ConfigureAwait(false), author)).ConfigureAwait(false);
+        IRecordStore store = new AuthoredLedger(await Apps.LedgerAsync(slug).ConfigureAwait(false), author);
+        if (inviteId is null)
+        {
+            await RecordsEndpoint.HandleAsync(context, store).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await RecordsEndpoint.HandleAsync(context, new InvitedStore(store, Apps.Revocation(slug, inviteId))).ConfigureAwait(false);
+        }
+        catch (InvitationTakenBackException) when (!context.Response.HasStarted)
+        {
+            await RefuseAsync(context, slug, cancel).ConfigureAwait(false);
+        }
     }
 
     private async Task MeAsync(HttpContext context, string slug, CancellationToken cancel)
@@ -321,4 +337,32 @@ internal sealed partial class CompanyServer
         response.ContentType = "application/json; charset=utf-8";
         await response.WriteAsync(json.ToJsonString(), cancel).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Records read and written with an invitation: a read waiting for news when the invitation is taken back ends there, and
+    /// one that got news after it was taken back gives nothing - what was added after that never reaches the window.
+    /// </summary>
+    private sealed class InvitedStore(IRecordStore inner, CancellationToken revoked) : IRecordStore
+    {
+        public async Task<RecordPage> ReadAsync(long since, TimeSpan wait, CancellationToken cancel = default)
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(cancel, revoked);
+            RecordPage page;
+            try
+            {
+                page = await inner.ReadAsync(since, wait, both.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (revoked.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                throw new InvitationTakenBackException();
+            }
+
+            return revoked.IsCancellationRequested ? throw new InvitationTakenBackException() : page;
+        }
+
+        public Task<RecordWriteResult> WriteAsync(RecordWrite write, CancellationToken cancel = default) =>
+            revoked.IsCancellationRequested ? throw new InvitationTakenBackException() : inner.WriteAsync(write, cancel);
+    }
+
+    private sealed class InvitationTakenBackException : Exception;
 }

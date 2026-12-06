@@ -28,6 +28,7 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
     private readonly ConcurrentDictionary<string, Lazy<Task<RecordLedger>>> _ledgers = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (string Slug, string Invite, DateTimeOffset Expires)> _tickets = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _seen = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _revocations = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Keeps a new shared application — <paramref name="html"/>, with <paramref name="records"/> as its first records, written by
@@ -111,6 +112,7 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
             if (invite.RevokedAt is null)
                 await SaveAsync(app with { Invites = [.. app.Invites.Select(i => i.Id == inviteId ? i with { RevokedAt = time.GetUtcNow() } : i)] }, cancel).ConfigureAwait(false);
             _seen.TryRemove(slug + "/" + inviteId, out _);
+            await _revocations.GetOrAdd(slug + "/" + inviteId, _ => new CancellationTokenSource()).CancelAsync().ConfigureAwait(false);
             return true;
         }
         finally
@@ -156,6 +158,9 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
         return true;
     }
 
+    /// <summary>Cancelled the moment <paramref name="invite"/> is taken back: what a request made with it is still doing stops there.</summary>
+    public CancellationToken Revocation(string slug, string invite) => _revocations.GetOrAdd(slug + "/" + invite, _ => new CancellationTokenSource()).Token;
+
     /// <summary>Notes that <paramref name="invite"/>'s page just asked for news.</summary>
     public void Seen(string slug, string invite) => _seen[slug + "/" + invite] = time.GetUtcNow();
 
@@ -170,6 +175,7 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
             await ((Task)entry.Value).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             if (entry.Value.IsCompletedSuccessfully) await entry.Value.Result.DisposeAsync().ConfigureAwait(false);
         }
+        foreach (var revocation in _revocations.Values) revocation.Dispose();
         _gate.Dispose();
     }
 
