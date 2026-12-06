@@ -18,6 +18,10 @@
   #strip.bad { background: #fdecea; color: #8a1c12; border-bottom: 1px solid #f5c9c3; }
   #strip.good { background: #e8f5ec; color: #1d5e33; border-bottom: 1px solid #c6e6cf; }
   #strip .msg { flex: 1; min-width: 0; } #strip .r { white-space: nowrap; opacity: .8; }
+  #fresh { padding: 10px 18px; font-size: 13px; display: flex; gap: 12px; align-items: center; background: #fff7e0; color: #6b4a00; border-bottom: 1px solid #f0dfa8; }
+  #fresh .msg { flex: 1; min-width: 0; user-select: text; }
+  #fresh button { font: inherit; padding: 5px 12px; border-radius: 6px; border: 1px solid #c9a227; background: #fff; color: #6b4a00; cursor: pointer; white-space: nowrap; }
+  #fresh button:disabled { opacity: .6; cursor: default; }
   #frame { flex: 1; border: 0; width: 100%; background: #fff; }
   #notice { margin: 18vh auto 0; max-width: 440px; padding: 0 24px; line-height: 1.6; }
   #notice h1 { font-size: 20px; margin: 0 0 8px; }
@@ -33,6 +37,7 @@
   <span class="who" id="who"></span>
 </div>
 <div id="strip" role="status" hidden><span class="msg"><strong id="strip-title"></strong> <span id="strip-text"></span></span><span class="r" id="strip-retry"></span></div>
+<div id="fresh" role="status" hidden><span class="msg"><strong id="fresh-title"></strong> <span id="fresh-text"></span></span><button type="button" id="fresh-go" hidden></button></div>
 <iframe id="frame" hidden sandbox="allow-scripts allow-forms allow-modals allow-downloads" referrerpolicy="no-referrer"></iframe>
 <div id="notice" hidden><h1 id="notice-title"></h1><p id="notice-text"></p></div>
 </body>

@@ -460,5 +460,77 @@
     enumerable: false, writable: false, configurable: false
   });
 
+  // A new revision of the application, on a company server: what the person was typing goes with them. The page that frames this
+  // one asks for the fields filled in here, loads the new revision, and hands them back; a field the new revision no longer has
+  // is answered back, so the person still sees what they typed.
+  function fieldLabel(el) {
+    if (el.labels && el.labels.length) return (el.labels[0].textContent || "").trim();
+    var around = el.closest ? el.closest("label") : null;
+    return around ? (around.textContent || "").trim() : "";
+  }
+  function fieldKeys(el, index) {
+    var keys = [];
+    if (el.id) keys.push("#" + el.id);
+    if (el.name) keys.push("n:" + el.name);
+    if (el.placeholder) keys.push("p:" + el.placeholder);
+    var label = fieldLabel(el);
+    if (label) keys.push("l:" + label);
+    // Its place among the fields only for a field known by nothing else: a new revision may add fields before it.
+    if (!keys.length) keys.push("i:" + index);
+    return keys;
+  }
+  function fields() {
+    return Array.prototype.filter.call(document.querySelectorAll("input, textarea, select"), function (el) {
+      var type = (el.type || "").toLowerCase();
+      return type !== "hidden" && type !== "password" && type !== "file" && type !== "submit" && type !== "button" && type !== "reset";
+    });
+  }
+  function filled(el) {
+    var type = (el.type || "").toLowerCase();
+    if (type === "checkbox" || type === "radio") return el.checked !== el.defaultChecked;
+    if (el.tagName === "SELECT") return Array.prototype.some.call(el.options, function (o) { return o.selected !== o.defaultSelected; });
+    return el.value !== "" && el.value !== el.defaultValue;
+  }
+  function collect() {
+    return fields().map(function (el, i) {
+      if (!filled(el)) return null;
+      var type = (el.type || "").toLowerCase();
+      return { keys: fieldKeys(el, i), label: fieldLabel(el) || el.placeholder || el.name || "", value: type === "checkbox" || type === "radio" ? (el.checked ? el.value || "on" : "") : el.value, checked: el.checked };
+    }).filter(Boolean);
+  }
+  function restore(given) {
+    var here = fields();
+    var byKey = new Map();
+    here.forEach(function (el, i) { fieldKeys(el, i).forEach(function (k) { if (!byKey.has(k)) byKey.set(k, el); }); });
+    var used = new Set();
+    return given.filter(function (f) {
+      var el = null;
+      for (var i = 0; i < f.keys.length && !el; i++) {
+        var found = byKey.get(f.keys[i]);
+        if (found && !used.has(found)) el = found;
+      }
+      if (!el) return true;
+      used.add(el);
+      var type = (el.type || "").toLowerCase();
+      if (type === "checkbox" || type === "radio") el.checked = !!f.checked; else el.value = f.value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      return false;
+    }).map(function (f) { return { label: f.label, value: f.value }; });
+  }
+  window.addEventListener("message", function (event) {
+    if (window.parent === window || event.source !== window.parent || !event.data) return;
+    var asked = event.data.bohmRecords;
+    if (asked === "collect") window.parent.postMessage({ bohmRecords: "collected", fields: collect(), unsaved: unacked.length }, "*");
+    else if (asked === "restore" && Array.isArray(event.data.fields)) {
+      // The new revision may draw its fields once its records arrive: give it a moment before calling a field missing.
+      var left = restore(event.data.fields);
+      setTimeout(function () {
+        if (left.length) left = restore(event.data.fields.filter(function (f) { return left.some(function (l) { return l.label === f.label && l.value === f.value; }); }));
+        window.parent.postMessage({ bohmRecords: "restored", left: left }, "*");
+      }, left.length ? 600 : 0);
+    }
+  });
+
   setTimeout(poll, 0);
 })();

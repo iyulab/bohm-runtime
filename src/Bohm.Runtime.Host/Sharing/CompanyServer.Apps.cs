@@ -105,7 +105,7 @@ internal sealed partial class CompanyServer
                 await request.Body.CopyToAsync(buffer, cancel).ConfigureAwait(false);
                 var revision = int.TryParse(request.Query["revision"], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var given) ? given : 0;
                 response.StatusCode = buffer.Length == 0 ? StatusCodes.Status400BadRequest
-                    : await Apps.ReviseAsync(slug, buffer.ToArray(), revision, cancel).ConfigureAwait(false) ? StatusCodes.Status204NoContent : StatusCodes.Status409Conflict;
+                    : await Apps.ReviseAsync(slug, buffer.ToArray(), revision, Note(request.Query["note"]), cancel).ConfigureAwait(false) ? StatusCodes.Status204NoContent : StatusCodes.Status409Conflict;
                 return true;
             }
             case ("POST", "end") when parts.Length == 5:
@@ -158,6 +158,10 @@ internal sealed partial class CompanyServer
                 return true;
         }
     }
+
+    // What the owner asked for, as a line people read: one line, not too long.
+    private static string? Note(string? note) =>
+        string.IsNullOrWhiteSpace(note) ? null : string.Join(' ', note.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) is var line && line.Length > 120 ? line[..119] + "\u2026" : line;
 
     /// <summary>Whether <paramref name="request"/> may skip the <c>X-Bohm-Request</c> check: a browser's question before a call across origins.</summary>
     private static bool IsPreflight(HttpRequest request, string path) =>
@@ -314,6 +318,7 @@ internal sealed partial class CompanyServer
             ["me"] = invite.Name,
             ["viewing"] = app.Invites.Count(i => i.RevokedAt is null && Apps.Viewing(slug, i.Id)),
             ["revision"] = app.Revision,
+            ["note"] = app.RevisionNote,
             ["ticket"] = Apps.Ticket(slug, invite.Id),
         }, cancel).ConfigureAwait(false);
     }

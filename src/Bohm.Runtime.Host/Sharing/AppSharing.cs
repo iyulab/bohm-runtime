@@ -223,11 +223,13 @@ internal static class AppSharing
         var catalog = services.GetRequiredService<AdoptionCatalog>();
         if (await catalog.GetAsync(appId, cancel).ConfigureAwait(false) is not { } adopted) return;
         var html = await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
+        var asked = (await catalog.ListRevisionsAsync(appId, cancel).ConfigureAwait(false)).FirstOrDefault(r => r.InUse)?.Request;
         bool sent;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Put,
-                new Uri(new Uri(share.Address), $"/__share/v1/apps/{share.Slug}/app?revision={adopted.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+                new Uri(new Uri(share.Address), $"/__share/v1/apps/{share.Slug}/app?revision={adopted.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+                + (string.IsNullOrWhiteSpace(asked) ? "" : "&note=" + Uri.EscapeDataString(asked.Length > 200 ? asked[..200] : asked))));
             request.Headers.TryAddWithoutValidation(CompanyServer.OwnerHeader, share.OwnerKey);
             request.Headers.Add("X-Bohm-Request", "1");
             request.Content = new ByteArrayContent(html);
@@ -269,6 +271,7 @@ internal static class AppSharing
                 ["state"] = "shared",
                 ["address"] = share.Address,
                 ["title"] = share.Title,
+                ["ownerName"] = share.OwnerName,
                 ["revisionUnsent"] = share.RevisionUnsent,
                 ["ending"] = share.Ending,
                 ["people"] = new JsonArray(share.People.Select(p => (JsonNode)new JsonObject

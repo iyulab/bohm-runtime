@@ -114,14 +114,14 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
     /// Takes <paramref name="html"/> as the application's code, revision <paramref name="revision"/> of it: pages open on an earlier
     /// one learn so when they next ask, and load it when the person chooses. False when sharing it has ended.
     /// </summary>
-    public async Task<bool> ReviseAsync(string slug, byte[] html, int revision, CancellationToken cancel)
+    public async Task<bool> ReviseAsync(string slug, byte[] html, int revision, string? note, CancellationToken cancel)
     {
         await _gate.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
             if (await GetAsync(slug, cancel).ConfigureAwait(false) is not { EndedAt: null } app) return false;
             await LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(HtmlPath(slug), html, cancel).ConfigureAwait(false);
-            await SaveAsync(app with { Revision = Math.Max(app.Revision + 1, revision) }, cancel).ConfigureAwait(false);
+            await SaveAsync(app with { Revision = Math.Max(app.Revision + 1, revision), RevisionNote = note }, cancel).ConfigureAwait(false);
             return true;
         }
         finally
@@ -263,8 +263,9 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
 /// <summary>An application shared on the server: <paramref name="Slug"/> is its name in addresses, <paramref name="Title"/> what people call it.</summary>
 /// <param name="Revision">The revision of the application's code on the server: a new one comes each time its owner changes it.</param>
 /// <param name="EndedAt">When the owner ended sharing it: from then on no invitation opens it, and its records stay as they were.</param>
+/// <param name="RevisionNote">What the owner asked for when making the latest revision, when they said.</param>
 internal sealed record SharedApp(string Slug, string Title, string OwnerKeyHash, string OwnerName, DateTimeOffset SharedAt, int Revision, IReadOnlyList<SharedInvite> Invites,
-    DateTimeOffset? EndedAt = null);
+    DateTimeOffset? EndedAt = null, string? RevisionNote = null);
 
 /// <summary>One invited person: the key they open the application with is kept as <paramref name="KeyHash"/> only.</summary>
 internal sealed record SharedInvite(string Id, string Name, string KeyHash, DateTimeOffset InvitedAt, DateTimeOffset? RevokedAt);
