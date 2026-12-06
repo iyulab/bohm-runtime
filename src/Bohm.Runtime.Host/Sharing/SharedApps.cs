@@ -110,6 +110,56 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
         }
     }
 
+    /// <summary>
+    /// Takes <paramref name="html"/> as the application's code, revision <paramref name="revision"/> of it: pages open on an earlier
+    /// one learn so when they next ask, and load it when the person chooses. False when sharing it has ended.
+    /// </summary>
+    public async Task<bool> ReviseAsync(string slug, byte[] html, int revision, CancellationToken cancel)
+    {
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            if (await GetAsync(slug, cancel).ConfigureAwait(false) is not { EndedAt: null } app) return false;
+            await LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(HtmlPath(slug), html, cancel).ConfigureAwait(false);
+            await SaveAsync(app with { Revision = Math.Max(app.Revision + 1, revision) }, cancel).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Ends sharing the application: no invitation opens it from now on — what a page had waiting stops there — and nothing more
+    /// is written to its records, so its owner can take them as they finally are.
+    /// </summary>
+    public async Task<SharedApp?> EndAsync(string slug, CancellationToken cancel)
+    {
+        SharedApp ended;
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            if (await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app) return null;
+            ended = app.EndedAt is null ? app with { EndedAt = time.GetUtcNow() } : app;
+            if (app.EndedAt is null) await SaveAsync(ended, cancel).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        foreach (var invite in ended.Invites)
+        {
+            _seen.TryRemove(slug + "/" + invite.Id, out _);
+            await _revocations.GetOrAdd(slug + "/" + invite.Id, _ => new CancellationTokenSource()).CancelAsync().ConfigureAwait(false);
+        }
+
+        // A write already being applied finishes before the owner reads: an empty write waits its turn behind it.
+        await (await LedgerAsync(slug).ConfigureAwait(false)).WriteAsync(new RecordWrite("end", []), ended.OwnerName, cancel).ConfigureAwait(false);
+        return ended;
+    }
+
     /// <summary>Takes back the invitation <paramref name="inviteId"/>: its key opens nothing from now on. False when there is no such invitation.</summary>
     public async Task<bool> RevokeAsync(string slug, string inviteId, CancellationToken cancel)
     {
@@ -129,18 +179,23 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
         }
     }
 
-    /// <summary>Whether <paramref name="key"/> is the key of an invitation to <paramref name="slug"/> that was taken back.</summary>
-    public async Task<bool> RevokedAsync(string slug, string? key, CancellationToken cancel)
+    /// <summary>
+    /// Why <paramref name="key"/>, a key of an invitation to <paramref name="slug"/>, no longer opens it — <c>revoked</c> (taken back)
+    /// or <c>ended</c> (sharing ended), with the application — or <see langword="null"/> for a key that never opened it.
+    /// </summary>
+    public async Task<(string Reason, SharedApp App)?> ClosedForAsync(string slug, string? key, CancellationToken cancel)
     {
-        if (string.IsNullOrEmpty(key) || key.Length > 100 || await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app) return false;
+        if (string.IsNullOrEmpty(key) || key.Length > 100 || await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app) return null;
         var hash = Encoding.ASCII.GetBytes(Hash(key));
-        return app.Invites.Any(i => i.RevokedAt is not null && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(i.KeyHash), hash));
+        if (app.Invites.FirstOrDefault(i => CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(i.KeyHash), hash)) is not { } invite) return null;
+        if (invite.RevokedAt is not null) return ("revoked", app);
+        return app.EndedAt is not null ? ("ended", app) : null;
     }
 
     /// <summary>The application and invitation <paramref name="key"/> opens, when it opens <paramref name="slug"/> and was not taken back.</summary>
     public async Task<(SharedApp App, SharedInvite Invite)?> ByKeyAsync(string slug, string? key, CancellationToken cancel)
     {
-        if (string.IsNullOrEmpty(key) || key.Length > 100 || await GetAsync(slug, cancel).ConfigureAwait(false) is not { } app) return null;
+        if (string.IsNullOrEmpty(key) || key.Length > 100 || await GetAsync(slug, cancel).ConfigureAwait(false) is not { EndedAt: null } app) return null;
         var hash = Hash(key);
         return app.Invites.FirstOrDefault(i => i.RevokedAt is null && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(i.KeyHash), Encoding.ASCII.GetBytes(hash))) is { } invite
             ? (app, invite) : null;
@@ -206,7 +261,10 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
 }
 
 /// <summary>An application shared on the server: <paramref name="Slug"/> is its name in addresses, <paramref name="Title"/> what people call it.</summary>
-internal sealed record SharedApp(string Slug, string Title, string OwnerKeyHash, string OwnerName, DateTimeOffset SharedAt, int Revision, IReadOnlyList<SharedInvite> Invites);
+/// <param name="Revision">The revision of the application's code on the server: a new one comes each time its owner changes it.</param>
+/// <param name="EndedAt">When the owner ended sharing it: from then on no invitation opens it, and its records stay as they were.</param>
+internal sealed record SharedApp(string Slug, string Title, string OwnerKeyHash, string OwnerName, DateTimeOffset SharedAt, int Revision, IReadOnlyList<SharedInvite> Invites,
+    DateTimeOffset? EndedAt = null);
 
 /// <summary>One invited person: the key they open the application with is kept as <paramref name="KeyHash"/> only.</summary>
 internal sealed record SharedInvite(string Id, string Name, string KeyHash, DateTimeOffset InvitedAt, DateTimeOffset? RevokedAt);

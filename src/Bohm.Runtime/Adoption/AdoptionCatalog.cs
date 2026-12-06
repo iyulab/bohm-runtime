@@ -1089,7 +1089,7 @@ public sealed partial class AdoptionCatalog
 
     // What a shared application keeps of the company server: the note with the owner's key, and the records last heard from it
     // (other people's). A copy that leaves as another application carries neither.
-    private static readonly string[] SharedFiles = [SharingFileName, "records-mirror.json"];
+    private static readonly string[] SharedFiles = [SharingFileName, "records-mirror.json", "sharing-ended.json"];
 
     /// <summary>Where application <paramref name="id"/> notes the company server it is shared on, when it is.</summary>
     public string SharingFile(string id)

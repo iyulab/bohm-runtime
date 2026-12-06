@@ -93,6 +93,33 @@ internal sealed partial class CompanyServer
         var slug = parts[3];
         switch (request.Method, parts.Length > 4 ? parts[4] : null)
         {
+            case ("PUT", "app") when parts.Length == 5:
+            {
+                if (await OwnerAsync(request, slug, cancel).ConfigureAwait(false) is null)
+                {
+                    response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return true;
+                }
+
+                using var buffer = new MemoryStream();
+                await request.Body.CopyToAsync(buffer, cancel).ConfigureAwait(false);
+                var revision = int.TryParse(request.Query["revision"], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var given) ? given : 0;
+                response.StatusCode = buffer.Length == 0 ? StatusCodes.Status400BadRequest
+                    : await Apps.ReviseAsync(slug, buffer.ToArray(), revision, cancel).ConfigureAwait(false) ? StatusCodes.Status204NoContent : StatusCodes.Status409Conflict;
+                return true;
+            }
+            case ("POST", "end") when parts.Length == 5:
+            {
+                if (await OwnerAsync(request, slug, cancel).ConfigureAwait(false) is null)
+                {
+                    response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return true;
+                }
+
+                await Apps.EndAsync(slug, cancel).ConfigureAwait(false);
+                response.StatusCode = StatusCodes.Status204NoContent;
+                return true;
+            }
             case ("OPTIONS", "records" or "me"):
                 AllowFrame(context);
                 response.Headers.AccessControlAllowMethods = "GET, POST";
@@ -238,6 +265,13 @@ internal sealed partial class CompanyServer
         }
         else if (await OwnerAsync(request, slug, cancel).ConfigureAwait(false) is { } app)
         {
+            // Sharing ended: its owner reads the records as they finally are; nobody writes them any more.
+            if (app.EndedAt is not null && !HttpMethods.IsGet(request.Method))
+            {
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                return;
+            }
+
             author = app.OwnerName;
         }
         else
@@ -279,6 +313,7 @@ internal sealed partial class CompanyServer
             ["inviter"] = app.OwnerName,
             ["me"] = invite.Name,
             ["viewing"] = app.Invites.Count(i => i.RevokedAt is null && Apps.Viewing(slug, i.Id)),
+            ["revision"] = app.Revision,
             ["ticket"] = Apps.Ticket(slug, invite.Id),
         }, cancel).ConfigureAwait(false);
     }
@@ -287,7 +322,7 @@ internal sealed partial class CompanyServer
     {
         var request = context.Request;
         var response = context.Response;
-        if (!Apps.UseTicket(slug, request.Query["t"], out var inviteId) || await Apps.GetAsync(slug, cancel).ConfigureAwait(false) is not { } app
+        if (!Apps.UseTicket(slug, request.Query["t"], out var inviteId) || await Apps.GetAsync(slug, cancel).ConfigureAwait(false) is not { EndedAt: null } app
             || app.Invites.FirstOrDefault(i => i.Id == inviteId && i.RevokedAt is null) is not { } invite)
         {
             response.StatusCode = StatusCodes.Status403Forbidden;
@@ -320,13 +355,15 @@ internal sealed partial class CompanyServer
         "key:function(i){var a=Array.from(d.keys());return i>=0&&i<a.length?a[i]:null}};Object.defineProperty(s,'length',{get:function(){return d.size}});return s}" +
         "['localStorage','sessionStorage'].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:make(),configurable:true})}catch(x){}}})})();";
 
-    // 403 for a key that opens nothing here. The holder of a key that was taken back is told so — they had the application
-    // already; anyone else learns nothing, not even whether the application exists.
+    // 403 for a key that opens nothing here. The holder of a key that was taken back, or of one to an application whose sharing
+    // ended, is told so (and who ended it) — they had the application already; anyone else learns nothing, not even whether it exists.
     private async Task RefuseAsync(HttpContext context, string slug, CancellationToken cancel)
     {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
-        if (await Apps.RevokedAsync(slug, context.Request.Headers[KeyHeader], cancel).ConfigureAwait(false))
-            await WriteJsonAsync(context.Response, new JsonObject { ["reason"] = "revoked" }, cancel).ConfigureAwait(false);
+        if (await Apps.ClosedForAsync(slug, context.Request.Headers[KeyHeader], cancel).ConfigureAwait(false) is var (reason, app))
+            await WriteJsonAsync(context.Response, reason == "ended"
+                ? new JsonObject { ["reason"] = reason, ["by"] = app.OwnerName }
+                : new JsonObject { ["reason"] = reason }, cancel).ConfigureAwait(false);
     }
 
     // A page loaded as a sandbox calls this server from the origin "null"; it carries the invitation's key, never a cookie.
@@ -363,8 +400,20 @@ internal sealed partial class CompanyServer
             return revoked.IsCancellationRequested ? throw new InvitationTakenBackException() : page;
         }
 
-        public Task<RecordWriteResult> WriteAsync(RecordWrite write, CancellationToken cancel = default) =>
-            revoked.IsCancellationRequested ? throw new InvitationTakenBackException() : inner.WriteAsync(write, cancel);
+        // A write still waiting its turn when the invitation is taken back (or sharing ends) is not applied: the owner may be
+        // reading the records as they finally are.
+        public async Task<RecordWriteResult> WriteAsync(RecordWrite write, CancellationToken cancel = default)
+        {
+            using var both = CancellationTokenSource.CreateLinkedTokenSource(cancel, revoked);
+            try
+            {
+                return revoked.IsCancellationRequested ? throw new InvitationTakenBackException() : await inner.WriteAsync(write, both.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (revoked.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                throw new InvitationTakenBackException();
+            }
+        }
     }
 
     private sealed class InvitationTakenBackException : Exception;

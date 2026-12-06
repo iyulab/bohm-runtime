@@ -13,7 +13,7 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
     private RecordLedger? _ledger;
 
     /// <summary>What this computer last heard of the records on the company server, when the application is shared.</summary>
-    public RecordMirror Mirror { get; } = new(Path.Combine(Path.GetDirectoryName(sharingFile)!, "records-mirror.json"));
+    public RecordMirror Mirror { get; } = new(Path.Combine(Path.GetDirectoryName(sharingFile)!, MirrorFileName));
 
     /// <summary>Whether the application has records on this computer.</summary>
     public bool HasLedger => _ledger is not null || Directory.Exists(folder);
@@ -51,6 +51,41 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
     public Task SaveShareAsync(AppShare share, CancellationToken cancel = default) =>
         LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(sharingFile, JsonSerializer.SerializeToUtf8Bytes(share, SharingJson.Default.AppShare), cancel);
 
+    /// <summary>The name, beside the application's records, of the ledger it had before sharing ended — kept, never read again.</summary>
+    public const string BeforeEndPrefix = "records-before-end-";
+
+    /// <summary>
+    /// Ends sharing on this computer once the records are as they finally were on the server: they become the application's own
+    /// ledger (the one it had before is moved aside, not removed), and the note of the share is kept as ended — it holds the key
+    /// to the copy left on the server.
+    /// </summary>
+    public async Task EndShareAsync(IReadOnlyList<RecordState> records, CancellationToken cancel = default)
+    {
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            if (_ledger is { } open) await open.DisposeAsync().ConfigureAwait(false);
+            _ledger = null;
+            if (Directory.Exists(folder))
+                Directory.Move(folder, Path.Combine(Path.GetDirectoryName(folder)!, BeforeEndPrefix + DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff", System.Globalization.CultureInfo.InvariantCulture)));
+            var ledger = await RecordLedger.OpenAsync(folder, cancel: cancel).ConfigureAwait(false);
+            await ledger.TakeInAsync(records, cancel).ConfigureAwait(false);
+            _ledger = ledger;
+            File.Move(sharingFile, Path.Combine(Path.GetDirectoryName(sharingFile)!, EndedSharingFileName), overwrite: true);
+            File.Delete(Path.Combine(Path.GetDirectoryName(sharingFile)!, MirrorFileName));
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>The note of a share that ended.</summary>
+    public const string EndedSharingFileName = "sharing-ended.json";
+
+    /// <summary>What was last heard of the records on the server.</summary>
+    public const string MirrorFileName = "records-mirror.json";
+
     public async ValueTask DisposeAsync()
     {
         if (_ledger is { } ledger) await ledger.DisposeAsync().ConfigureAwait(false);
@@ -65,8 +100,11 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
 /// key with the name the owner's own changes carry. The key is what makes this computer the owner there — it travels with a
 /// backup as the links do, so the application is the owner's again on the computer it is restored on.
 /// </summary>
+/// <param name="Revision">The revision of the application's code the server last took.</param>
+/// <param name="RevisionUnsent">A newer revision is not on the server yet: it is sent again when sharing is next looked at.</param>
+/// <param name="Ending">Ending it was asked and is not done yet: asked again, it goes on.</param>
 internal sealed record AppShare(string Address, string Slug, string Title, DateTimeOffset SharedAt, IReadOnlyList<AppSharePerson> People,
-    string OwnerKey, string OwnerName);
+    string OwnerKey, string OwnerName, int Revision = 0, bool RevisionUnsent = false, bool Ending = false);
 
 /// <summary>An invited person and the link that opens the application for them (it carries their key).</summary>
 internal sealed record AppSharePerson(string Id, string Name, string Link, DateTimeOffset InvitedAt);

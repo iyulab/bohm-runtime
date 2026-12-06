@@ -21,7 +21,13 @@ namespace Bohm.Runtime.Host.Sharing;
 /// the new person's link (it opens the application for them alone; it is kept here so it can be sent again).</description></item>
 /// <item><term><c>DELETE /__control/apps/{id}/sharing/people/{person}</c></term><description>Takes the person's invitation back on the
 /// server — their link, and a page they have open, stop reading and writing — and drops them from the view. The view; 503 when the server does not answer.</description></item>
+/// <item><term><c>POST /__control/apps/{id}/sharing/end</c></term><description>Ends sharing it: the server stops taking anyone's
+/// writes and opening it by any link, its records as they finally are there become this computer's again (with who wrote each and
+/// when), and the application is kept on this computer only. The view, with <c>took</c> (how many records came back); 503 when the
+/// server does not answer — asked again, it goes on where it stopped.</description></item>
 /// </list>
+/// <para>A new revision of a shared application's code goes to the server as it is made (<see cref="SendRevisionAsync"/>): the
+/// pages people have open there learn of it. One the server did not take is shown (<c>revisionUnsent</c>) and sent again.</para>
 /// </summary>
 internal static class AppSharing
 {
@@ -44,7 +50,7 @@ internal static class AppSharing
         switch (request.Method, rest)
         {
             case ("GET", []):
-                await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                await WriteAsync(response, await ViewAsync(app, server, clients, cancel, services, appId).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 return;
 
             case ("POST", []):
@@ -87,7 +93,7 @@ internal static class AppSharing
                 }
 
                 await app.Records.SaveShareAsync(new AppShare(connection.Address, slug, title, DateTimeOffset.UtcNow, [], ownerKey,
-                    (string?)answer["ownerName"] ?? connection.PersonName), cancel).ConfigureAwait(false);
+                    (string?)answer["ownerName"] ?? connection.PersonName, adopted.Revision), cancel).ConfigureAwait(false);
                 await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 return;
             }
@@ -168,15 +174,81 @@ internal static class AppSharing
                 return;
             }
 
+            case ("POST", ["end"]):
+            {
+                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share)
+                {
+                    response.StatusCode = StatusCodes.Status409Conflict;
+                    await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                // In this order, so no one's record is left behind: the server stops taking writes first, then the records are read
+                // as they finally are and kept here, and only then is the share let go. Stopped on the way, asking again goes on.
+                if (!share.Ending) await app.Records.SaveShareAsync(share = share with { Ending = true }, cancel).ConfigureAwait(false);
+                RecordPage final;
+                try
+                {
+                    await AsOwnerAsync(clients, share, HttpMethod.Post, "/end", null, cancel).ConfigureAwait(false);
+                    final = await new RemoteRecordStore(clients, share.Address, share.OwnerKey, share.Slug).ReadAsync(0, TimeSpan.Zero, cancel).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancel.IsCancellationRequested)
+                {
+                    response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await WriteAsync(response, new JsonObject { ["state"] = "unreachable" }, cancel).ConfigureAwait(false);
+                    return;
+                }
+
+                await app.Records.EndShareAsync(final.Changes, cancel).ConfigureAwait(false);
+                var ended = await ViewAsync(app, server, clients, cancel).ConfigureAwait(false);
+                ended["took"] = final.Changes.Count;
+                await WriteAsync(response, ended, cancel).ConfigureAwait(false);
+                return;
+            }
+
             default:
                 response.StatusCode = StatusCodes.Status404NotFound;
                 return;
         }
     }
 
-    private static async Task<JsonObject> ViewAsync(OpenApp app, CompanyServerClient server, IHttpClientFactory clients, CancellationToken cancel)
+    /// <summary>
+    /// Sends <paramref name="appId"/>'s code as it now is to the company server it is shared on, when it is: the pages people have
+    /// open there learn of the new revision. When the server does not take it, the share notes so, and it is sent again later.
+    /// </summary>
+    internal static async Task SendRevisionAsync(IServiceProvider services, string appId, CancellationToken cancel)
+    {
+        var app = await services.GetRequiredService<OpenApps>().GetAsync(appId).ConfigureAwait(false);
+        if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { Ending: false } share) return;
+        var catalog = services.GetRequiredService<AdoptionCatalog>();
+        if (await catalog.GetAsync(appId, cancel).ConfigureAwait(false) is not { } adopted) return;
+        var html = await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
+        bool sent;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Put,
+                new Uri(new Uri(share.Address), $"/__share/v1/apps/{share.Slug}/app?revision={adopted.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+            request.Headers.TryAddWithoutValidation(CompanyServer.OwnerHeader, share.OwnerKey);
+            request.Headers.Add("X-Bohm-Request", "1");
+            request.Content = new ByteArrayContent(html);
+            using var client = services.GetRequiredService<IHttpClientFactory>().CreateClient(RemoteRecordStore.ClientName);
+            using var answer = await client.SendAsync(request, cancel).ConfigureAwait(false);
+            sent = answer.IsSuccessStatusCode;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancel.IsCancellationRequested)
+        {
+            sent = false;
+        }
+
+        await app.Records.SaveShareAsync(share with { Revision = sent ? adopted.Revision : share.Revision, RevisionUnsent = !sent }, cancel).ConfigureAwait(false);
+    }
+
+    private static async Task<JsonObject> ViewAsync(OpenApp app, CompanyServerClient server, IHttpClientFactory clients, CancellationToken cancel,
+        IServiceProvider? resend = null, string? appId = null)
     {
         var connection = await server.ConnectionAsync(cancel).ConfigureAwait(false);
+        if (resend is not null && appId is not null && await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { RevisionUnsent: true })
+            await SendRevisionAsync(resend, appId, cancel).ConfigureAwait(false);
         if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
         {
             var viewing = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -197,6 +269,8 @@ internal static class AppSharing
                 ["state"] = "shared",
                 ["address"] = share.Address,
                 ["title"] = share.Title,
+                ["revisionUnsent"] = share.RevisionUnsent,
+                ["ending"] = share.Ending,
                 ["people"] = new JsonArray(share.People.Select(p => (JsonNode)new JsonObject
                 {
                     ["id"] = p.Id, ["name"] = p.Name, ["link"] = p.Link, ["viewing"] = viewing.GetValueOrDefault(p.Id),

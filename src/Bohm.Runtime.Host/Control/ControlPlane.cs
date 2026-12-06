@@ -1654,6 +1654,8 @@ internal static partial class ControlPlane
         var cancel = context.RequestAborted;
         // Not a new revision (the same bytes), or nothing to go back to: a 409, already written.
         if (await ChangeDataAsync(context, appId, change, record).ConfigureAwait(false) is not { } changed) return;
+        // A shared application's people have it open on the company server: the new revision goes there too.
+        await Sharing.AppSharing.SendRevisionAsync(services, appId, cancel).ConfigureAwait(false);
 
         if (services.GetRequiredService<RuntimeHostOptions>().FetchAssetsOnAdoption)
             services.GetRequiredService<AssetFetcher>().Start(appId);

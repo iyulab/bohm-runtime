@@ -235,6 +235,87 @@ public sealed partial class AppSharingTests
     }
 
     [Fact]
+    public async Task A_new_revision_reaches_the_people_and_ending_brings_every_record_back_with_who_wrote_it()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d0", 1, "r0", 0, "어린 왕자", "박지민"));
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        var (_, invited) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "한현우" });
+        var match = LinkShape().Match((string)invited["invited"]!["link"]!);
+        var (slug, key) = (match.Groups["slug"].Value, match.Groups["key"].Value);
+
+        using var browser = NetworkClient(server);
+        async Task<(HttpStatusCode Status, JsonObject? Body, string Text)> AsColleagueAsync(HttpMethod method, string path, JsonObject? body = null)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            request.Headers.Add("X-Bohm-Key", key);
+            request.Headers.Add("X-Bohm-Request", "1");
+            if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
+            using var response = await browser.SendAsync(request, Cancel);
+            var text = await response.Content.ReadAsStringAsync(Cancel);
+            return (response.StatusCode, text.StartsWith('{') ? JsonNode.Parse(text) as JsonObject : null, text);
+        }
+
+        var before = (await AsColleagueAsync(HttpMethod.Get, $"/__share/v1/apps/{slug}/me")).Body!;
+
+        // The owner changes the application: the server has the new revision, and the person's page learns of it.
+        using (var revised = await desktop.ControlClient().PostAsync($"/__control/apps/{appId}/revisions",
+            new ByteArrayContent(Encoding.UTF8.GetBytes(RecordsApp.Replace("</ul>", "</ul><p>반납일</p>", StringComparison.Ordinal))), Cancel))
+            Assert.Equal(HttpStatusCode.Created, revised.StatusCode);
+        var after = (await AsColleagueAsync(HttpMethod.Get, $"/__share/v1/apps/{slug}/me")).Body!;
+        Assert.True((int)after["revision"]! > (int)before["revision"]!);
+        Assert.Contains("반납일", (await AsColleagueAsync(HttpMethod.Get, $"/a/{slug}/app?t={(string)after["ticket"]!}")).Text, StringComparison.Ordinal);
+        Assert.False((bool)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body["revisionUnsent"]!);
+
+        // The person adds a record; then the owner ends sharing.
+        Assert.Equal(HttpStatusCode.OK, (await AsColleagueAsync(HttpMethod.Post, $"/__share/v1/apps/{slug}/records", Write("p1", 1, "r1", 0, "총, 균, 쇠", "한현우"))).Status);
+        var (status, ended) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/end");
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(2, (int)ended["took"]!);
+        Assert.NotEqual("shared", (string?)ended["state"]);
+
+        // Every record is on this computer again, with who wrote it — the application reads them here now.
+        var records = ((JsonArray)(await DesktopRecordsAsync(desktop, appId, HttpMethod.Get))["changes"]!).OfType<JsonObject>().ToList();
+        Assert.Equal(["어린 왕자", "총, 균, 쇠"], records.Select(r => (string?)r["v"]!["title"]));
+        Assert.Equal(["박지민", "한현우"], records.Select(r => (string?)r["by"]));
+
+        // The person's page can no longer write or read, and is told who ended it.
+        foreach (var (method, path, body) in new[]
+        {
+            (HttpMethod.Post, $"/__share/v1/apps/{slug}/records", Write("p1", 2, "r2", 0, "모모", "한현우")),
+            (HttpMethod.Get, $"/__share/v1/apps/{slug}/me", null),
+        })
+        {
+            var refused = await AsColleagueAsync(method, path, body);
+            Assert.Equal(HttpStatusCode.Forbidden, refused.Status);
+            Assert.Equal("ended", (string?)refused.Body!["reason"]);
+            Assert.Equal("박지민", (string?)refused.Body["by"]);
+        }
+    }
+
+    [Fact]
+    public async Task Ending_while_the_server_is_out_of_reach_changes_nothing_and_asking_again_goes_on()
+    {
+        var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d0", 1, "r0", 0, "어린 왕자", "박지민"));
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Get);
+        await server.DisposeAsync();
+
+        var (status, _) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/end");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        var view = (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body;
+        Assert.Equal("shared", (string?)view["state"]);
+        Assert.True((bool)view["ending"]!);
+    }
+
+    [Fact]
     public async Task A_shared_application_restored_on_another_computer_is_its_owners_there_with_the_records_on_the_server()
     {
         await using var server = await StartServerAsync();

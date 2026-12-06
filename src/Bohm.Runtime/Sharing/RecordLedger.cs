@@ -180,6 +180,46 @@ public sealed class RecordLedger : IAsyncDisposable
         return result.Applied;
     }
 
+    /// <summary>
+    /// Takes in <paramref name="records"/> as they stand elsewhere — each keeps its collection, id, author and time; the ledger
+    /// gives them its own revisions, in the order they were first written — into a ledger never written.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The ledger has been written.</exception>
+    public async Task TakeInAsync(IEnumerable<RecordState> records, CancellationToken cancel = default)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        await _gate.WaitAsync(cancel).ConfigureAwait(false);
+        try
+        {
+            if (Seq != 0) throw new InvalidOperationException("Records are taken in only by a ledger never written.");
+            var operations = new List<KeyValueOperation>();
+            var taken = new Dictionary<string, RecordState>(StringComparer.Ordinal);
+            foreach (var record in records.Where(r => r.Value is not null).OrderBy(r => r.Created).ThenBy(r => r.Rev))
+            {
+                var key = KeyOf(record.Collection, record.Id);
+                if (taken.ContainsKey(key)) continue;
+                var rev = (long)operations.Count + 1;
+                var state = new RecordState(record.Collection, record.Id, rev, rev, record.At, record.By, Clean(record.Value));
+                operations.Add(KeyValueOperation.Set(key, state.ToJson()));
+                taken[key] = state;
+            }
+
+            if (operations.Count == 0) return;
+            await _store.ApplyAsync(operations, cancel).ConfigureAwait(false);
+            lock (_records)
+            {
+                foreach (var (key, state) in taken) _records[key] = state;
+                var signal = _changed;
+                _changed = NewSignal();
+                signal.TrySetResult();
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>A new record id: <c>r</c> and sixteen hexadecimal digits.</summary>
     public static string NewId(ISet<string>? taken = null)
     {
