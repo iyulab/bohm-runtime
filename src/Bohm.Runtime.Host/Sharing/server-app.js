@@ -72,6 +72,10 @@
     try { key = localStorage.getItem(store); } catch (e) { key = null; }
   }
 
+  // Another link opened in the same tab changes only the fragment — the page is not loaded again by the browser. Start over
+  // with the new key rather than keep saying what the old one was told.
+  window.addEventListener("hashchange", function () { if (/(^#|&)k=/.test(location.hash)) location.reload(); });
+
   var $ = function (id) { return document.getElementById(id); };
   var closed = false;
   function notice(title, text) {

@@ -1743,7 +1743,8 @@ internal static partial class ControlPlane
         {
             try
             {
-                apps.Add(View(a, port, await catalog.CanRevertAsync(a, cancel).ConfigureAwait(false), catalog.OpenUsage(a.Id).LastUsedOn));
+                apps.Add(View(a, port, await catalog.CanRevertAsync(a, cancel).ConfigureAwait(false), catalog.OpenUsage(a.Id).LastUsedOn)
+                    with { Shared = File.Exists(catalog.SharingFile(a.Id)) });
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -1820,7 +1821,7 @@ internal static partial class ControlPlane
     internal sealed record AppView(string Id, string Origin, DateTimeOffset AdoptedAt, string Sha256, string? OriginalPath, long Size,
         int Revision, DateTimeOffset? RevisedAt, bool CanRevert, string? LastUsed = null, DateTimeOffset? ArchivedAt = null,
         bool Unsaved = false, DateTimeOffset? LeftAt = null, DateTimeOffset? ExpiresAt = null, string? Title = null, AppFork? ForkedFrom = null,
-        AppInstall? InstalledFrom = null, string? GeneratedBy = null);
+        AppInstall? InstalledFrom = null, string? GeneratedBy = null, bool Shared = false);
 
     /// <summary>An earlier adoption and how it matches: <c>"sameBytes"</c>, <c>"sameOriginalPath"</c>, <c>"sameName"</c> (same folder, same name but for a browser's download number) or <c>"sameStoredKeys"</c> (the source names every key the application stored).</summary>
     internal sealed record MatchView(AppView App, string Match);
