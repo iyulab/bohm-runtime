@@ -132,14 +132,20 @@ internal static class PreviewServing
 
     /// <summary>
     /// The records a preview starts with: the application's own, or — for an application that keeps its lists whole, looked at
-    /// in the version that keeps them record by record — those lists as records, as taking the version in would make them.
+    /// in the version that keeps them record by record — those lists as records, as taking the version in would make them; with
+    /// records already kept, those and the list items not carried yet.
     /// </summary>
     private static async Task<Bohm.Runtime.Sharing.RecordPage> PreviewSeedAsync(HttpContext context, OpenApp? app)
     {
         var time = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
         if (app is null) return new Bohm.Runtime.Sharing.RecordPage(0, []);
-        if (app.Records.HasLedger) return await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
-        return Bohm.Runtime.Sharing.RecordLists.AsPage(Bohm.Runtime.Sharing.RecordLists.Find(app.Storage.GetItems()), Sharing.RecordStores.Me, time.GetUtcNow());
+        var pending = Bohm.Runtime.Sharing.RecordLists.AsPage(await Sharing.RecordMigration.Pending(app.Records, app.Storage, context.RequestAborted).ConfigureAwait(false),
+            Sharing.RecordStores.Me, time.GetUtcNow());
+        if (!app.Records.HasLedger) return pending;
+        // Kept records, then the list items taking the version in would add (gone back, items added there since): what it would show.
+        var kept = await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
+        var added = pending.Changes.Select(s => s with { Id = "p" + (kept.Seq + s.Rev), Rev = kept.Seq + s.Rev, Created = kept.Seq + s.Created }).ToList();
+        return new Bohm.Runtime.Sharing.RecordPage(kept.Seq + added.Count, [.. kept.Changes, .. added]);
     }
 
     /// <summary>

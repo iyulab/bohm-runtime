@@ -147,6 +147,26 @@ public static class RecordLists
     /// The records <paramref name="lists"/> would become, as a page would be given them before they are taken in: in order,
     /// keeping a record's own <c>_id</c>, numbered from 1.
     /// </summary>
+    /// <summary>
+    /// What identifies a record of a list as one already carried into records: its collection and its id when it has one, else its
+    /// collection and its fields (the underscored ones left out, in name order). The same item read again from the same list has
+    /// the same fingerprint; one added to the list since does not.
+    /// </summary>
+    public static string Fingerprint(string collection, JsonObject record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record["_id"] is JsonValue given && given.TryGetValue<string>(out var id) && id.Length > 0) return collection + "\n#" + id;
+        var fields = new JsonObject();
+        foreach (var (name, node) in record.Where(p => !p.Key.StartsWith('_')).OrderBy(p => p.Key, StringComparer.Ordinal))
+            fields[name] = node?.DeepClone();
+        return collection + "\n" + fields.ToJsonString();
+    }
+
+    /// <summary>The records of <paramref name="lists"/> whose fingerprint is not in <paramref name="carried"/>, list by list.</summary>
+    public static IReadOnlyList<RecordList> NotCarried(IReadOnlyList<RecordList> lists, IReadOnlySet<string> carried) =>
+        [.. lists.Select(l => l with { Records = [.. l.Records.Where(r => !carried.Contains(Fingerprint(l.Collection, r)))] })
+            .Where(l => l.Records.Count > 0)];
+
     public static RecordPage AsPage(IReadOnlyList<RecordList> lists, string author, DateTimeOffset at)
     {
         var states = new List<RecordState>();

@@ -556,6 +556,24 @@ public sealed partial class AppSharingTests
         await ReviseAsync(back, RecordsApp);
         var left = (JsonArray)(await DesktopRecordsAsync(desktop, back, HttpMethod.Get))["changes"]!;
         Assert.DoesNotContain(left, r => r!["v"] is JsonObject);
+
+        // Changed with three records, gone back, one more added there, changed again: four records, each once — and changing it
+        // once more brings none in twice — the earlier copy's items must not come in again on every change.
+        var again = await desktop.AdoptAsync(ListApp);
+        page = await desktop.LoadAsync(again);
+        using (await desktop.PostStorageAsync(again, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"title\":\"노트북\"},{\"title\":\"모니터\"},{\"title\":\"키보드\"}]"}]}""")) { }
+        await ReviseAsync(again, RecordsApp);
+        using (var restored = await desktop.ControlClient().PostAsync($"/__control/apps/{again}/revisions/1/restore", null, Cancel))
+            Assert.Equal(HttpStatusCode.Created, restored.StatusCode);
+        page = await desktop.LoadAsync(again);
+        using (await desktop.PostStorageAsync(again, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"title\":\"노트북\"},{\"title\":\"모니터\"},{\"title\":\"키보드\"},{\"title\":\"마우스\"}]"}]}""")) { }
+        await ReviseAsync(again, RecordsApp);
+        await ReviseAsync(again, RecordsApp.Replace("</script>", "/* once more */</script>", StringComparison.Ordinal));
+        var titles = ((JsonArray)(await DesktopRecordsAsync(desktop, again, HttpMethod.Get))["changes"]!)
+            .Where(r => r!["v"] is JsonObject).Select(r => (string?)r!["v"]!["title"]).Order(StringComparer.Ordinal);
+        Assert.Equal(["노트북", "마우스", "모니터", "키보드"], titles);
     }
 
     [GeneratedRegex(@"/a/(?<slug>[a-z0-9]+)/#k=(?<key>[a-z0-9]+)$")]
