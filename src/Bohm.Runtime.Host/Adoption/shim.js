@@ -25,10 +25,13 @@
   function onFirstInput() {
     window.removeEventListener("keydown", onFirstInput, true);
     window.removeEventListener("pointerdown", onFirstInput, true);
+    window.removeEventListener("input", onFirstInput, true);
     usage({ kind: "input" });
   }
   window.addEventListener("keydown", onFirstInput, true);
   window.addEventListener("pointerdown", onFirstInput, true);
+  // Text that arrives without a key or a pointer (pasted from a menu, dictated, filled in by an assistant) is input too.
+  window.addEventListener("input", onFirstInput, true);
 
   // How this page's reads match the data it was given: keys asked for that the data does not have
   // (and that this page has not written), and given keys never read. A revision whose data shape
@@ -100,7 +103,9 @@
   // draw itself. Only when there was data to read.
   window.addEventListener("load", function () {
     setTimeout(function () {
-      if (seeded.size === 0) return;
+      // A page that keeps its records one by one (the records channel) reads them there: the keys its earlier code kept them
+      // in stay as they were, unread on purpose: not a sign that the shape of the data changed.
+      if (seeded.size === 0 || window.bohmRecords) return;
       var unread = 0;
       seeded.forEach(function (k) { if (!readSeeded.has(k)) unread++; });
       usage({ kind: "keys", missing: missingReads.size, unread: unread, seeded: seeded.size });

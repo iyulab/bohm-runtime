@@ -546,6 +546,16 @@ public sealed partial class AppSharingTests
         var records = await DesktopRecordsAsync(desktop, back, HttpMethod.Get);
         Assert.Equal(["어린 왕자", "코스모스"], ((JsonArray)records["changes"]!).Select(r => (string?)r!["v"]!["title"]));
         Assert.Equal("ready", (string?)(await SharingAsync(back))["state"]);
+
+        // Every record deleted, then gone back and changed again: the earlier version's list, still in its keys, does not come back.
+        var ops = new JsonArray([.. ((JsonArray)records["changes"]!).Select((r, i) => (JsonNode)new JsonObject
+            { ["n"] = i + 1, ["c"] = (string?)r!["c"], ["id"] = (string?)r["id"], ["base"] = (long)r["rev"]!, ["v"] = null })]);
+        await DesktopRecordsAsync(desktop, back, HttpMethod.Post, new JsonObject { ["tab"] = "del", ["ops"] = ops });
+        using (var restored = await desktop.ControlClient().PostAsync($"/__control/apps/{back}/revisions/1/restore", null, Cancel))
+            Assert.Equal(HttpStatusCode.Created, restored.StatusCode);
+        await ReviseAsync(back, RecordsApp);
+        var left = (JsonArray)(await DesktopRecordsAsync(desktop, back, HttpMethod.Get))["changes"]!;
+        Assert.DoesNotContain(left, r => r!["v"] is JsonObject);
     }
 
     [GeneratedRegex(@"/a/(?<slug>[a-z0-9]+)/#k=(?<key>[a-z0-9]+)$")]
