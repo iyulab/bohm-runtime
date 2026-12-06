@@ -6,10 +6,10 @@ using Bohm.Runtime.Sharing;
 namespace Bohm.Runtime.Host.Sharing;
 
 /// <summary>
-/// The records of an application shared on a company server, read and written there as this computer's person (the
-/// connection's bearer token): the page on this computer talks to this runtime, which passes its calls on.
+/// The records of an application shared on a company server, read and written there as its owner (the owner's key): the page on
+/// this computer talks to this runtime, which passes its calls on.
 /// </summary>
-internal sealed class RemoteRecordStore(IHttpClientFactory clients, string address, string token, string slug) : IRecordStore
+internal sealed class RemoteRecordStore(IHttpClientFactory clients, string address, string ownerKey, string slug) : IRecordStore
 {
     /// <summary>The HTTP client for records: long enough for a reader waiting for news.</summary>
     public const string ClientName = "company-server-records";
@@ -31,7 +31,7 @@ internal sealed class RemoteRecordStore(IHttpClientFactory clients, string addre
     private HttpRequestMessage Request(HttpMethod method, string query)
     {
         var request = new HttpRequestMessage(method, new Uri(new Uri(address), $"/__share/v1/apps/{slug}/records{query}"));
-        request.Headers.Authorization = new("Bearer", token);
+        request.Headers.Add(CompanyServer.OwnerHeader, ownerKey);
         return request;
     }
 

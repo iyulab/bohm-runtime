@@ -72,21 +72,22 @@ internal static class AppSharing
                 JsonObject? answer;
                 try
                 {
-                    answer = await SendAsync(clients, connection, HttpMethod.Post, "/__share/v1/apps", body, cancel).ConfigureAwait(false);
+                    answer = await SendAsync(clients, connection.Address, ("Authorization", "Bearer " + connection.Token), HttpMethod.Post, "/__share/v1/apps", body, cancel).ConfigureAwait(false);
                 }
                 catch (HttpRequestException)
                 {
                     answer = null;
                 }
 
-                if ((string?)answer?["slug"] is not { } slug)
+                if ((string?)answer?["slug"] is not { } slug || (string?)answer["owner"] is not { } ownerKey)
                 {
                     response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     await WriteAsync(response, new JsonObject { ["state"] = "unreachable" }, cancel).ConfigureAwait(false);
                     return;
                 }
 
-                await app.Records.SaveShareAsync(new AppShare(connection.Address, slug, title, DateTimeOffset.UtcNow, []), cancel).ConfigureAwait(false);
+                await app.Records.SaveShareAsync(new AppShare(connection.Address, slug, title, DateTimeOffset.UtcNow, [], ownerKey,
+                    (string?)answer["ownerName"] ?? connection.PersonName), cancel).ConfigureAwait(false);
                 await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 return;
             }
@@ -109,8 +110,7 @@ internal static class AppSharing
                     return;
                 }
 
-                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share
-                    || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection || connection.Address != share.Address)
+                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share)
                 {
                     response.StatusCode = StatusCodes.Status409Conflict;
                     await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
@@ -120,7 +120,7 @@ internal static class AppSharing
                 JsonObject? invited;
                 try
                 {
-                    invited = await SendAsync(clients, connection, HttpMethod.Post, $"/__share/v1/apps/{share.Slug}/people", new JsonObject { ["name"] = name }, cancel).ConfigureAwait(false);
+                    invited = await AsOwnerAsync(clients, share, HttpMethod.Post, "/people", new JsonObject { ["name"] = name }, cancel).ConfigureAwait(false);
                 }
                 catch (HttpRequestException)
                 {
@@ -144,8 +144,7 @@ internal static class AppSharing
 
             case ("DELETE", ["people", var personId]):
             {
-                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share || share.People.All(p => p.Id != personId)
-                    || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection || connection.Address != share.Address)
+                if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share || share.People.All(p => p.Id != personId))
                 {
                     response.StatusCode = StatusCodes.Status409Conflict;
                     await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
@@ -154,7 +153,7 @@ internal static class AppSharing
 
                 try
                 {
-                    await SendAsync(clients, connection, HttpMethod.Delete, $"/__share/v1/apps/{share.Slug}/people/{Uri.EscapeDataString(personId)}", null, cancel).ConfigureAwait(false);
+                    await AsOwnerAsync(clients, share, HttpMethod.Delete, $"/people/{Uri.EscapeDataString(personId)}", null, cancel).ConfigureAwait(false);
                 }
                 catch (HttpRequestException exception) when (exception.StatusCode != HttpStatusCode.NotFound)
                 {
@@ -181,18 +180,17 @@ internal static class AppSharing
         if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
         {
             var viewing = new Dictionary<string, bool>(StringComparer.Ordinal);
-            if (connection?.Address == share.Address)
-                try
-                {
-                    if (await SendAsync(clients, connection, HttpMethod.Get, $"/__share/v1/apps/{share.Slug}", null, cancel).ConfigureAwait(false) is { } told
-                        && told["people"] is JsonArray people)
-                        foreach (var person in people.OfType<JsonObject>())
-                            viewing[(string)person["id"]!] = (bool?)person["viewing"] ?? false;
-                }
-                catch (HttpRequestException)
-                {
-                    // Out of reach: nobody is shown as looking.
-                }
+            try
+            {
+                if (await AsOwnerAsync(clients, share, HttpMethod.Get, "", null, cancel).ConfigureAwait(false) is { } told
+                    && told["people"] is JsonArray people)
+                    foreach (var person in people.OfType<JsonObject>())
+                        viewing[(string)person["id"]!] = (bool?)person["viewing"] ?? false;
+            }
+            catch (HttpRequestException)
+            {
+                // Out of reach: nobody is shown as looking.
+            }
 
             return new JsonObject
             {
@@ -231,10 +229,15 @@ internal static class AppSharing
             ["fields"] = new JsonArray([.. c.Fields.Where(f => !f.StartsWith('_')).Distinct(StringComparer.Ordinal).Take(8).Select(f => (JsonNode)f)]),
         })]);
 
-    private static async Task<JsonObject?> SendAsync(IHttpClientFactory clients, CompanyServerClient.Stored connection, HttpMethod method, string path, JsonObject? body, CancellationToken cancel)
+    // As the application's owner, by its owner's key: no connection of this computer's is needed — a computer the application was
+    // restored on is its owner as the one it was shared from.
+    private static Task<JsonObject?> AsOwnerAsync(IHttpClientFactory clients, AppShare share, HttpMethod method, string path, JsonObject? body, CancellationToken cancel) =>
+        SendAsync(clients, share.Address, (CompanyServer.OwnerHeader, share.OwnerKey), method, $"/__share/v1/apps/{share.Slug}{path}", body, cancel);
+
+    private static async Task<JsonObject?> SendAsync(IHttpClientFactory clients, string address, (string Name, string Value) credential, HttpMethod method, string path, JsonObject? body, CancellationToken cancel)
     {
-        using var request = new HttpRequestMessage(method, new Uri(new Uri(connection.Address), path));
-        request.Headers.Authorization = new("Bearer", connection.Token);
+        using var request = new HttpRequestMessage(method, new Uri(new Uri(address), path));
+        request.Headers.TryAddWithoutValidation(credential.Name, credential.Value);
         if (method != HttpMethod.Get) request.Headers.Add("X-Bohm-Request", "1");
         if (body is not null)
         {

@@ -56,23 +56,31 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
     }
 }
 
-/// <summary>An application shared on a company server: its name there, and the people invited with the links made for them.</summary>
-internal sealed record AppShare(string Address, string Slug, string Title, DateTimeOffset SharedAt, IReadOnlyList<AppSharePerson> People);
+/// <summary>
+/// An application shared on a company server: its name there, the people invited with the links made for them, and the owner's
+/// key with the name the owner's own changes carry. The key is what makes this computer the owner there — it travels with a
+/// backup as the links do, so the application is the owner's again on the computer it is restored on.
+/// </summary>
+internal sealed record AppShare(string Address, string Slug, string Title, DateTimeOffset SharedAt, IReadOnlyList<AppSharePerson> People,
+    string OwnerKey, string OwnerName);
 
 /// <summary>An invited person and the link that opens the application for them (it carries their key).</summary>
 internal sealed record AppSharePerson(string Id, string Name, string Link, DateTimeOffset InvitedAt);
 
-/// <summary>Where an application's page reads and writes its records, and whose name its own changes carry.</summary>
-internal sealed class RecordStores(CompanyServerClient server, IHttpClientFactory clients)
+/// <summary>
+/// Where an application's page reads and writes its records, and whose name its own changes carry: a shared application's are
+/// on its company server, always — when the server is out of reach the page is told so; it is never handed the copy this computer
+/// had before the application was shared.
+/// </summary>
+internal sealed class RecordStores(IHttpClientFactory clients)
 {
     /// <summary>The author of records written on this computer by an application not shared.</summary>
     public const string Me = "나";
 
     public async Task<(IRecordStore Store, string Me)> ForAsync(Adoption.OpenApp app, CancellationToken cancel = default)
     {
-        if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share
-            && await server.ConnectionAsync(cancel).ConfigureAwait(false) is { } connection && connection.Address == share.Address)
-            return (new RemoteRecordStore(clients, share.Address, connection.Token, share.Slug), connection.PersonName);
+        if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
+            return (new RemoteRecordStore(clients, share.Address, share.OwnerKey, share.Slug), share.OwnerName);
         return (new AuthoredLedger(await app.Records.LedgerAsync(cancel).ConfigureAwait(false), Me), Me);
     }
 }

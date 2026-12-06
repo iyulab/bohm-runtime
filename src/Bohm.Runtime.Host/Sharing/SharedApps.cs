@@ -9,8 +9,8 @@ namespace Bohm.Runtime.Host.Sharing;
 
 /// <summary>
 /// The applications people shared on this company server, under <c>sharing/apps/&lt;name&gt;/</c> of the data root: the code as it
-/// was sent (<c>index.html</c>), who shared it and whom they invited (<c>app.json</c> — each invitation's key kept as its SHA-256
-/// only) and the records (<c>records/</c>, a <see cref="RecordLedger"/>). An application's name on this server is a random one,
+/// was sent (<c>index.html</c>), who shared it and whom they invited (<c>app.json</c> — the owner's key and each invitation's key
+/// kept as their SHA-256 only) and the records (<c>records/</c>, a <see cref="RecordLedger"/>). An application's name on this server is a random one,
 /// so an address says nothing about what is behind it.
 /// </summary>
 internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDisposable
@@ -32,9 +32,10 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
 
     /// <summary>
     /// Keeps a new shared application — <paramref name="html"/>, with <paramref name="records"/> as its first records, written by
-    /// the person who shares it — and answers its name on this server.
+    /// the person who shares it — and answers it with its owner's key: said this once, kept here only as its hash. Whoever holds
+    /// that key owns the application (manages who is invited, reads and writes as its owner), on whichever computer they hold it.
     /// </summary>
-    public async Task<SharedApp> CreateAsync(string title, byte[] html, string ownerDevice, string ownerName, int revision,
+    public async Task<(SharedApp App, string OwnerKey)> CreateAsync(string title, byte[] html, string ownerName, int revision,
         IReadOnlyDictionary<string, IReadOnlyList<JsonObject>> records, CancellationToken cancel)
     {
         string slug;
@@ -50,14 +51,21 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
             _gate.Release();
         }
 
-        var app = new SharedApp(slug, title, ownerDevice, ownerName, time.GetUtcNow(), revision, []);
+        var ownerKey = NewName(32);
+        var app = new SharedApp(slug, title, Hash(ownerKey), ownerName, time.GetUtcNow(), revision, []);
         await LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(HtmlPath(slug), html, cancel).ConfigureAwait(false);
         var ledger = await LedgerAsync(slug).ConfigureAwait(false);
         foreach (var (collection, rows) in records)
             await ledger.ImportAsync(collection, rows, ownerName, cancel).ConfigureAwait(false);
         await SaveAsync(app, cancel).ConfigureAwait(false);
-        return app;
+        return (app, ownerKey);
     }
+
+    /// <summary>The application <paramref name="ownerKey"/> is the owner's key of.</summary>
+    public async Task<SharedApp?> ByOwnerKeyAsync(string slug, string? ownerKey, CancellationToken cancel) =>
+        !string.IsNullOrEmpty(ownerKey) && ownerKey.Length <= 100 && await GetAsync(slug, cancel).ConfigureAwait(false) is { } app
+        && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(app.OwnerKeyHash), Encoding.ASCII.GetBytes(Hash(ownerKey)))
+            ? app : null;
 
     public async Task<SharedApp?> GetAsync(string slug, CancellationToken cancel)
     {
@@ -198,7 +206,7 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
 }
 
 /// <summary>An application shared on the server: <paramref name="Slug"/> is its name in addresses, <paramref name="Title"/> what people call it.</summary>
-internal sealed record SharedApp(string Slug, string Title, string OwnerDevice, string OwnerName, DateTimeOffset SharedAt, int Revision, IReadOnlyList<SharedInvite> Invites);
+internal sealed record SharedApp(string Slug, string Title, string OwnerKeyHash, string OwnerName, DateTimeOffset SharedAt, int Revision, IReadOnlyList<SharedInvite> Invites);
 
 /// <summary>One invited person: the key they open the application with is kept as <paramref name="KeyHash"/> only.</summary>
 internal sealed record SharedInvite(string Id, string Name, string KeyHash, DateTimeOffset InvitedAt, DateTimeOffset? RevokedAt);

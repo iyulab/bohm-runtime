@@ -281,7 +281,7 @@ public sealed partial class AdoptionCatalog
     /// <exception cref="IOException"><paramref name="target"/> already exists, or its parent does not.</exception>
     /// <remarks>The copy is made under a temporary name beside the target and renamed at the end, so a half-made copy is never where the person looks.</remarks>
     public async Task<AdoptedApp?> ExportAsync(string id, string target, KeyValueStore? openStorage = null, CancellationToken cancellationToken = default) =>
-        await ExportAsync(id, target, openStorage, withData: true, cancellationToken).ConfigureAwait(false);
+        await ExportAsync(id, target, openStorage, withData: true, withShare: true, cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// Exports application <paramref name="id"/> as <see cref="ExportAsync(string, string, KeyValueStore?, CancellationToken)"/> does, or —
@@ -289,7 +289,12 @@ public sealed partial class AdoptionCatalog
     /// every revision, the code it loads from other hosts and the rules of its sources. Its data, what it read,
     /// its usage record and the permissions to read are left out; whoever takes it in starts with none of them.
     /// </summary>
-    public async Task<AdoptedApp?> ExportAsync(string id, string target, KeyValueStore? openStorage, bool withData, CancellationToken cancellationToken = default)
+    public Task<AdoptedApp?> ExportAsync(string id, string target, KeyValueStore? openStorage, bool withData, CancellationToken cancellationToken = default) =>
+        ExportAsync(id, target, openStorage, withData, withShare: false, cancellationToken);
+
+    // withShare: the note of the company server the application is shared on goes too — it carries the owner's key, so only a
+    // copy that is the same application again (a backup restored) takes it; a copy sent or kept as another application does not.
+    private async Task<AdoptedApp?> ExportAsync(string id, string target, KeyValueStore? openStorage, bool withData, bool withShare, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(target);
         if (await GetAsync(id, cancellationToken).ConfigureAwait(false) is not { } app) return null;
@@ -302,7 +307,7 @@ public sealed partial class AdoptionCatalog
         var partial = target + ".partial-" + Guid.NewGuid().ToString("n")[..8];
         try
         {
-            if (withData) await CopyFolderAsync(AppDirectory(id), partial, cancellationToken).ConfigureAwait(false);
+            if (withData) await CopyFolderAsync(AppDirectory(id), partial, cancellationToken, skip: withShare ? null : SharingFileName).ConfigureAwait(false);
             else await CopyWithoutDataAsync(AppDirectory(id), partial, cancellationToken).ConfigureAwait(false);
             Bohm.Runtime.FolderMove.Move(partial, target);
         }
@@ -415,12 +420,13 @@ public sealed partial class AdoptionCatalog
         await sources.ForgetPermissionsAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task CopyFolderAsync(string from, string to, CancellationToken cancellationToken)
+    private static async Task CopyFolderAsync(string from, string to, CancellationToken cancellationToken, string? skip = null)
     {
         Directory.CreateDirectory(to);
         foreach (var file in Directory.EnumerateFiles(from))
         {
             if (Path.GetFileName(file) == StoreWriterMark && Path.GetFileName(from) == StorageDirectory) continue;
+            if (Path.GetFileName(file) == skip) continue;
             await CopyFileAsync(file, Path.Combine(to, Path.GetFileName(file)), cancellationToken).ConfigureAwait(false);
         }
 
@@ -1079,11 +1085,13 @@ public sealed partial class AdoptionCatalog
         return Path.Combine(AppDirectory(id), "records");
     }
 
+    private const string SharingFileName = "sharing.json";
+
     /// <summary>Where application <paramref name="id"/> notes the company server it is shared on, when it is.</summary>
     public string SharingFile(string id)
     {
         RequireValidId(id);
-        return Path.Combine(AppDirectory(id), "sharing.json");
+        return Path.Combine(AppDirectory(id), SharingFileName);
     }
 
     /// <summary>

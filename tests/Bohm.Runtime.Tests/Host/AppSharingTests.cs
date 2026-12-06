@@ -235,6 +235,71 @@ public sealed partial class AppSharingTests
     }
 
     [Fact]
+    public async Task A_shared_application_restored_on_another_computer_is_its_owners_there_with_the_records_on_the_server()
+    {
+        await using var server = await StartServerAsync();
+        var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
+        string appId, slug, key;
+        await using (var desktop = await RunningHost.StartAsync())
+        {
+            await ConnectAsync(server, desktop, "박지민");
+            appId = await desktop.AdoptAsync(RecordsApp);
+            await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+            var (_, invited) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "한현우" });
+            var match = LinkShape().Match((string)invited["invited"]!["link"]!);
+            (slug, key) = (match.Groups["slug"].Value, match.Groups["key"].Value);
+            await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d1", 1, "r1", 0, "어린 왕자", "박지민"));
+            using var made = await desktop.ControlClient().PostAsync("/__control/backup", JsonContent.Create(new { to = place }), Cancel);
+            HttpAssert.Status(HttpStatusCode.OK, made);
+        }
+
+        // The colleague goes on adding while the person moves to a new computer.
+        using var browser = NetworkClient(server);
+        using (var add = new HttpRequestMessage(HttpMethod.Post, $"/__share/v1/apps/{slug}/records") { Content = new StringContent(Write("p1", 1, "r2", 0, "모모", "한현우").ToJsonString(), Encoding.UTF8, "application/json") })
+        {
+            add.Headers.Add("X-Bohm-Key", key);
+            add.Headers.Add("X-Bohm-Request", "1");
+            HttpAssert.Status(HttpStatusCode.OK, await browser.SendAsync(add, Cancel));
+        }
+
+        var copy = Directory.EnumerateDirectories(place).Single();
+        var fresh = Directory.CreateTempSubdirectory("bohm-fresh-").FullName;
+        foreach (var file in Directory.EnumerateFiles(copy, "*", SearchOption.AllDirectories).Where(f => Path.GetFileName(f) != "backup.json"))
+        {
+            var into = Path.Combine(fresh, Path.GetRelativePath(copy, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(into)!);
+            File.Copy(file, into);
+        }
+
+        // Not connected to the server again yet: the application is shared, its records are the server's (the colleague's too, written
+        // as theirs), what the person adds is theirs, and the people and their links are the person's to manage.
+        await using var restored = await RunningHost.StartAsync(fresh);
+        var records = await DesktopRecordsAsync(restored, appId, HttpMethod.Get);
+        Assert.Equal(["어린 왕자", "모모"], ((JsonArray)records["changes"]!).Select(r => (string?)r!["v"]!["title"]));
+        Assert.Equal("한현우", (string?)records["changes"]![1]!["by"]);
+        var added = await DesktopRecordsAsync(restored, appId, HttpMethod.Post, Write("d2", 1, "r3", 0, "데미안", "박지민"));
+        Assert.Empty((JsonArray)added["conflicts"]!);
+        var (status, view) = await ControlAsync(restored, HttpMethod.Get, $"/__control/apps/{appId}/sharing");
+        Assert.Equal(("shared", "한현우"), ((string?)view["state"], (string?)view["people"]![0]!["name"]));
+        var (_, more) = await ControlAsync(restored, HttpMethod.Post, $"/__control/apps/{appId}/sharing/people", new { name = "이영희" });
+        Assert.Equal(["한현우", "이영희"], ((JsonArray)more["people"]!).Select(p => (string?)p!["name"]));
+    }
+
+    [Fact]
+    public async Task A_copy_of_a_shared_application_sent_or_exported_does_not_carry_its_owners_key()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        var exported = Path.Combine(Directory.CreateTempSubdirectory("bohm-export-").FullName, "app");
+        await desktop.Catalog.ExportAsync(appId, exported, null, withData: true, Cancel);
+        Assert.True(Directory.Exists(exported));
+        Assert.False(File.Exists(Path.Combine(exported, "sharing.json")));
+    }
+
+    [Fact]
     public async Task An_application_that_keeps_a_list_whole_is_not_shared_until_it_keeps_records_and_then_its_list_comes_in()
     {
         await using var server = await StartServerAsync();
@@ -290,14 +355,15 @@ public sealed class CompanyServerRecordsTests : RecordStoreContract, IAsyncDispo
         share.Headers.Authorization = new("Bearer", token);
         share.Headers.Add("X-Bohm-Request", "1");
         using var shared = await http.SendAsync(share, TestContext.Current.CancellationToken);
-        var slug = (string)JsonNode.Parse(await shared.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["slug"]!;
+        var answer = JsonNode.Parse(await shared.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!;
+        var (slug, owner) = ((string)answer["slug"]!, (string)answer["owner"]!);
         using var invite = new HttpRequestMessage(HttpMethod.Post, $"/__share/v1/apps/{slug}/people") { Content = JsonContent.Create(new { name = SecondAuthor }) };
-        invite.Headers.Authorization = new("Bearer", token);
+        invite.Headers.Add("X-Bohm-Owner", owner);
         invite.Headers.Add("X-Bohm-Request", "1");
         using var invited = await http.SendAsync(invite, TestContext.Current.CancellationToken);
         var key = (string)JsonNode.Parse(await invited.Content.ReadAsStringAsync(TestContext.Current.CancellationToken))!["key"]!;
 
-        return (new RemoteRecordStore(clients, address, token, slug), new KeyedRecordStore(address, slug, key));
+        return (new RemoteRecordStore(clients, address, owner, slug), new KeyedRecordStore(address, slug, key));
     }
 
     public async ValueTask DisposeAsync()

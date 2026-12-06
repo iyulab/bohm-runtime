@@ -30,6 +30,9 @@ namespace Bohm.Runtime.Host.Sharing;
 internal sealed partial class CompanyServer
 {
     private const string KeyHeader = "X-Bohm-Key";
+
+    /// <summary>The header the owner's key of an application comes in.</summary>
+    internal const string OwnerHeader = "X-Bohm-Owner";
     private const string AppPagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
     private SharedApps? _apps;
@@ -173,14 +176,14 @@ internal sealed partial class CompanyServer
             }
 
         var revision = body["revision"] is JsonValue r && r.TryGetValue<int>(out var n) ? n : 1;
-        var app = await Apps.CreateAsync(title.Trim(), System.Text.Encoding.UTF8.GetBytes(html), device.Id, device.PersonName, revision, records, cancel).ConfigureAwait(false);
+        var (app, ownerKey) = await Apps.CreateAsync(title.Trim(), System.Text.Encoding.UTF8.GetBytes(html), device.PersonName, revision, records, cancel).ConfigureAwait(false);
         response.StatusCode = StatusCodes.Status201Created;
-        await WriteJsonAsync(response, new JsonObject { ["slug"] = app.Slug }, cancel).ConfigureAwait(false);
+        await WriteJsonAsync(response, new JsonObject { ["slug"] = app.Slug, ["owner"] = ownerKey, ["ownerName"] = app.OwnerName }, cancel).ConfigureAwait(false);
     }
 
-    private async Task<SharedApp?> OwnerAsync(HttpRequest request, string slug, CancellationToken cancel) =>
-        await DeviceAsync(request, cancel).ConfigureAwait(false) is { } device && await Apps.GetAsync(slug, cancel).ConfigureAwait(false) is { } app && app.OwnerDevice == device.Id
-            ? app : null;
+    // The owner is whoever holds the application's owner key — not a computer: the key goes with a backup to a new one.
+    private Task<SharedApp?> OwnerAsync(HttpRequest request, string slug, CancellationToken cancel) =>
+        Apps.ByOwnerKeyAsync(slug, request.Headers[OwnerHeader], cancel);
 
     private JsonObject OwnerView(SharedApp app) => new()
     {
