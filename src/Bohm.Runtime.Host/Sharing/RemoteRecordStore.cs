@@ -9,7 +9,8 @@ namespace Bohm.Runtime.Host.Sharing;
 /// The records of an application shared on a company server, read and written there as its owner (the owner's key): the page on
 /// this computer talks to this runtime, which passes its calls on.
 /// </summary>
-internal sealed class RemoteRecordStore(IHttpClientFactory clients, string address, string ownerKey, string slug) : IRecordStore
+/// <remarks>What it hears is kept in <paramref name="mirror"/>, when given, for a page opened while the server does not answer.</remarks>
+internal sealed class RemoteRecordStore(IHttpClientFactory clients, string address, string ownerKey, string slug, RecordMirror? mirror = null) : IRecordStore
 {
     /// <summary>The HTTP client for records: long enough for a reader waiting for news.</summary>
     public const string ClientName = "company-server-records";
@@ -17,7 +18,9 @@ internal sealed class RemoteRecordStore(IHttpClientFactory clients, string addre
     public async Task<RecordPage> ReadAsync(long since, TimeSpan wait, CancellationToken cancel = default)
     {
         using var request = Request(HttpMethod.Get, $"?since={since}&wait={(int)wait.TotalSeconds}");
-        return RecordsEndpoint.ParsePage(await SendAsync(request, cancel).ConfigureAwait(false));
+        var page = RecordsEndpoint.ParsePage(await SendAsync(request, cancel).ConfigureAwait(false));
+        if (mirror is not null) await mirror.TakeAsync(since, page, CancellationToken.None).ConfigureAwait(false);
+        return page;
     }
 
     public async Task<RecordWriteResult> WriteAsync(RecordWrite write, CancellationToken cancel = default)
@@ -25,7 +28,9 @@ internal sealed class RemoteRecordStore(IHttpClientFactory clients, string addre
         using var request = Request(HttpMethod.Post, "");
         request.Headers.Add("X-Bohm-Request", "1");
         request.Content = new StringContent(RecordsEndpoint.WriteJson(write).ToJsonString(), Encoding.UTF8, "application/json");
-        return RecordsEndpoint.ParseResult(await SendAsync(request, cancel).ConfigureAwait(false));
+        var result = RecordsEndpoint.ParseResult(await SendAsync(request, cancel).ConfigureAwait(false));
+        if (mirror is not null) await mirror.TakeAsync(result, CancellationToken.None).ConfigureAwait(false);
+        return result;
     }
 
     private HttpRequestMessage Request(HttpMethod method, string query)

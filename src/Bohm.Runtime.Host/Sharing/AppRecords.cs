@@ -12,6 +12,9 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
     private readonly SemaphoreSlim _gate = new(1, 1);
     private RecordLedger? _ledger;
 
+    /// <summary>What this computer last heard of the records on the company server, when the application is shared.</summary>
+    public RecordMirror Mirror { get; } = new(Path.Combine(Path.GetDirectoryName(sharingFile)!, "records-mirror.json"));
+
     /// <summary>Whether the application has records on this computer.</summary>
     public bool HasLedger => _ledger is not null || Directory.Exists(folder);
 
@@ -52,6 +55,7 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
     {
         if (_ledger is { } ledger) await ledger.DisposeAsync().ConfigureAwait(false);
         _ledger = null;
+        Mirror.Dispose();
         _gate.Dispose();
     }
 }
@@ -80,7 +84,7 @@ internal sealed class RecordStores(IHttpClientFactory clients)
     public async Task<(IRecordStore Store, string Me)> ForAsync(Adoption.OpenApp app, CancellationToken cancel = default)
     {
         if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
-            return (new RemoteRecordStore(clients, share.Address, share.OwnerKey, share.Slug), share.OwnerName);
+            return (new RemoteRecordStore(clients, share.Address, share.OwnerKey, share.Slug, app.Records.Mirror), share.OwnerName);
         return (new AuthoredLedger(await app.Records.LedgerAsync(cancel).ConfigureAwait(false), Me), Me);
     }
 }

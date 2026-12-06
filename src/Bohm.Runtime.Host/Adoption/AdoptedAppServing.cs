@@ -288,7 +288,8 @@ internal static class AdoptedAppServing
 
     /// <summary>
     /// The records channel for a page of <paramref name="app"/>, seeded with its records as they stand — on the company server it is
-    /// shared on, or, when that server does not answer, the copy kept on this computer.
+    /// shared on, or, when that server does not answer, as this computer last heard them from it (never the copy it had before it
+    /// was shared); the page goes on from there once the server answers.
     /// </summary>
     internal static async Task<string> RecordsScriptAsync(HttpContext context, OpenApp app, string tab)
     {
@@ -300,9 +301,7 @@ internal static class AdoptedAppServing
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !context.RequestAborted.IsCancellationRequested)
         {
-            var local = await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
-            // Revision 0: whatever the server says once it answers is newer than this copy.
-            seed = new Bohm.Runtime.Sharing.RecordPage(0, local.Changes.Select(r => r with { Rev = 0 }).ToList());
+            seed = app.Records.Mirror.Page();
         }
 
         return Sharing.RecordsEndpoint.Script(Sharing.RecordsEndpoint.Path, new Dictionary<string, string> { [RequestHeader] = "1" }, "same-origin", tab, me, seed);

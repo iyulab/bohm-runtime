@@ -307,7 +307,7 @@ public sealed partial class AdoptionCatalog
         var partial = target + ".partial-" + Guid.NewGuid().ToString("n")[..8];
         try
         {
-            if (withData) await CopyFolderAsync(AppDirectory(id), partial, cancellationToken, skip: withShare ? null : SharingFileName).ConfigureAwait(false);
+            if (withData) await CopyFolderAsync(AppDirectory(id), partial, cancellationToken, skip: withShare ? [] : SharedFiles).ConfigureAwait(false);
             else await CopyWithoutDataAsync(AppDirectory(id), partial, cancellationToken).ConfigureAwait(false);
             Bohm.Runtime.FolderMove.Move(partial, target);
         }
@@ -420,13 +420,13 @@ public sealed partial class AdoptionCatalog
         await sources.ForgetPermissionsAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task CopyFolderAsync(string from, string to, CancellationToken cancellationToken, string? skip = null)
+    private static async Task CopyFolderAsync(string from, string to, CancellationToken cancellationToken, IReadOnlyCollection<string>? skip = null)
     {
         Directory.CreateDirectory(to);
         foreach (var file in Directory.EnumerateFiles(from))
         {
             if (Path.GetFileName(file) == StoreWriterMark && Path.GetFileName(from) == StorageDirectory) continue;
-            if (Path.GetFileName(file) == skip) continue;
+            if (skip?.Contains(Path.GetFileName(file)) == true) continue;
             await CopyFileAsync(file, Path.Combine(to, Path.GetFileName(file)), cancellationToken).ConfigureAwait(false);
         }
 
@@ -1086,6 +1086,10 @@ public sealed partial class AdoptionCatalog
     }
 
     private const string SharingFileName = "sharing.json";
+
+    // What a shared application keeps of the company server: the note with the owner's key, and the records last heard from it
+    // (other people's). A copy that leaves as another application carries neither.
+    private static readonly string[] SharedFiles = [SharingFileName, "records-mirror.json"];
 
     /// <summary>Where application <paramref name="id"/> notes the company server it is shared on, when it is.</summary>
     public string SharingFile(string id)

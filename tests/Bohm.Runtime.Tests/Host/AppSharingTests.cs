@@ -289,6 +289,29 @@ public sealed partial class AppSharingTests
     }
 
     [Fact]
+    public async Task A_shared_application_opened_while_its_server_is_out_of_reach_starts_from_what_was_last_heard_from_it()
+    {
+        var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var appId = await desktop.AdoptAsync(RecordsApp);
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d0", 1, "r0", 0, "Before sharing", "박지민"));
+        await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing");
+        var shared = await DesktopRecordsAsync(desktop, appId, HttpMethod.Get);
+        var rev = (long)shared["changes"]![0]!["rev"]!;
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d1", 1, "r0", rev, "Changed on the server", "박지민"));
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d1", 2, "r1", 0, "Added on the server", "박지민"));
+        await DesktopRecordsAsync(desktop, appId, HttpMethod.Get);
+        await server.DisposeAsync();
+
+        // The page opens with the records as last heard — not the copy this computer had before it was shared.
+        var page = await desktop.ClientForApp(appId).GetStringAsync("/", Cancel);
+        Assert.Contains("Changed on the server", page, StringComparison.Ordinal);
+        Assert.Contains("Added on the server", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("Before sharing", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_copy_of_a_shared_application_sent_or_exported_does_not_carry_its_owners_key()
     {
         await using var server = await StartServerAsync();
