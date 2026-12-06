@@ -47,7 +47,8 @@ internal static partial class ControlPlane
         ["providers.json", "answer-model.json", "company-model.json", "edit-model.json", "agent-model.json", "company-model-learned.json", "skills-off.json", "mcp-off.json"];
 
     private static readonly string[] BackedUpFolders = ["skills", "removed"];
-    private static readonly SemaphoreSlim BackupGate = new(1, 1);
+    // One copy at a time of each data root (a runtime is one data root; tests run several in one process).
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> BackupGates = new(StringComparer.Ordinal);
 
     private static async Task BackupAsync(HttpContext context, AdoptionCatalog catalog, CancellationToken cancel)
     {
@@ -69,7 +70,8 @@ internal static partial class ControlPlane
             return;
         }
 
-        if (!await BackupGate.WaitAsync(0, cancel).ConfigureAwait(false))
+        var gate = BackupGates.GetOrAdd(root, _ => new SemaphoreSlim(1, 1));
+        if (!await gate.WaitAsync(0, cancel).ConfigureAwait(false))
         {
             response.StatusCode = StatusCodes.Status409Conflict;
             await ControlProblems.RefuseAsync(response, "busy").ConfigureAwait(false);
@@ -86,7 +88,7 @@ internal static partial class ControlPlane
             var partial = target + ".partial-" + Guid.NewGuid().ToString("n")[..8];
             try
             {
-                var (apps, records) = await CopyAppsAsync(context, catalog, Path.Combine(partial, "adopted"), cancel).ConfigureAwait(false);
+                var (apps, records, shared) = await CopyAppsAsync(context, catalog, Path.Combine(partial, "adopted"), cancel).ConfigureAwait(false);
                 foreach (var file in BackedUpFiles)
                     if (File.Exists(Path.Combine(root, file))) CopyFile(Path.Combine(root, file), Path.Combine(partial, file));
                 foreach (var folder in BackedUpFolders)
@@ -103,7 +105,7 @@ internal static partial class ControlPlane
                 }
 
                 var files = await HashTreeAsync(partial, cancel).ConfigureAwait(false);
-                var manifest = new BackupManifestFile(BackupFormat, RuntimeVersion, createdAt, apps, records, files.Sum(f => f.Size), files);
+                var manifest = new BackupManifestFile(BackupFormat, RuntimeVersion, createdAt, apps, records, files.Sum(f => f.Size), files, shared);
                 await File.WriteAllBytesAsync(Path.Combine(partial, BackupManifest), JsonSerializer.SerializeToUtf8Bytes(manifest, BackupJson.Default.BackupManifestFile), cancel).ConfigureAwait(false);
                 if (await CheckCopyAsync(partial, cancel).ConfigureAwait(false) is not { } verified) throw new IOException("The copy did not read back as written.");
                 Bohm.Runtime.FolderMove.Move(partial, target);
@@ -118,7 +120,7 @@ internal static partial class ControlPlane
         }
         finally
         {
-            BackupGate.Release();
+            gate.Release();
         }
     }
 
@@ -184,22 +186,33 @@ internal static partial class ControlPlane
         await response.WriteAsJsonAsync(Summary(copy, manifest), BackupJson.Default.BackupSummary, cancellationToken: cancel).ConfigureAwait(false);
     }
 
-    /// <summary>Every application as its export, and how many records the open ones hold (lists of records under their keys).</summary>
-    private static async Task<(int Apps, int Records)> CopyAppsAsync(HttpContext context, AdoptionCatalog catalog, string into, CancellationToken cancel)
+    /// <summary>
+    /// Every application as its export; how many records the open ones hold here (lists of records under their keys, and records kept
+    /// one by one); and how many are shared on a company server, whose records are there rather than in the copy.
+    /// </summary>
+    private static async Task<(int Apps, int Records, int Shared)> CopyAppsAsync(HttpContext context, AdoptionCatalog catalog, string into, CancellationToken cancel)
     {
         Directory.CreateDirectory(into);
         var openApps = context.RequestServices.GetRequiredService<OpenApps>();
-        int apps = 0, records = 0;
+        int apps = 0, records = 0, shared = 0;
         foreach (var app in await catalog.ListAsync(cancel).ConfigureAwait(false))
         {
             if (app.Unsaved) continue;   // not kept yet: it goes on its own after a while, and does not travel
             var open = app.ArchivedAt is null ? await openApps.GetAsync(app.Id).ConfigureAwait(false) : null;
             await WhileNotFetchingAsync(open, () => catalog.ExportAsync(app.Id, Path.Combine(into, app.Id), open?.Storage, cancel), cancel).ConfigureAwait(false);
             apps++;
-            if (open is not null) records += TableImport.Collections(open.Storage.GetItems()).Sum(c => c.Records);
+            if (open is null) continue;
+            if (await open.Records.ShareAsync(cancel).ConfigureAwait(false) is not null)
+            {
+                shared++;
+                continue;
+            }
+
+            records += TableImport.Collections(open.Storage.GetItems()).Sum(c => c.Records);
+            if (open.Records.HasLedger) records += (await open.Records.LedgerAsync(cancel).ConfigureAwait(false)).List().Count;
         }
 
-        return (apps, records);
+        return (apps, records, shared);
     }
 
     /// <summary>The tool servers' list without the values of their <c>env</c> and <c>headers</c> — the names stay, so the person sees what to fill in again.</summary>
@@ -342,7 +355,7 @@ internal static partial class ControlPlane
     }
 
     private static BackupSummary Summary(string folder, BackupManifestFile manifest) =>
-        new(folder, manifest.CreatedAt, manifest.Apps, manifest.Records, manifest.Bytes);
+        new(folder, manifest.CreatedAt, manifest.Apps, manifest.Records, manifest.Bytes, manifest.Shared);
 
     private static string RuntimeVersion { get; } =
         typeof(ControlPlane).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
@@ -353,9 +366,11 @@ internal static partial class ControlPlane
 
     internal sealed record BackupFileEntry(string Path, long Size, string Sha256);
 
-    internal sealed record BackupManifestFile(string Format, string Version, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, List<BackupFileEntry> Files);
+    // Records: what the copy holds — lists kept under storage keys and the records kept record by record. Shared: applications shared on
+    // a company server, whose records are kept there and are not in the copy (they are the owner's again wherever it is restored).
+    internal sealed record BackupManifestFile(string Format, string Version, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, List<BackupFileEntry> Files, int Shared = 0);
 
-    internal sealed record BackupSummary(string Folder, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes);
+    internal sealed record BackupSummary(string Folder, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, int Shared);
 
     internal sealed record LatestBackup(BackupSummary? Latest);
 }

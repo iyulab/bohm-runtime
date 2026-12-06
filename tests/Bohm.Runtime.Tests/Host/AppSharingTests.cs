@@ -251,6 +251,9 @@ public sealed partial class AppSharingTests
             await DesktopRecordsAsync(desktop, appId, HttpMethod.Post, Write("d1", 1, "r1", 0, "어린 왕자", "박지민"));
             using var made = await desktop.ControlClient().PostAsync("/__control/backup", JsonContent.Create(new { to = place }), Cancel);
             HttpAssert.Status(HttpStatusCode.OK, made);
+            // The copy says the application is shared and its records are on the server, not counted as the copy's.
+            var summary = JsonNode.Parse(await made.Content.ReadAsStringAsync(Cancel))!;
+            Assert.Equal((1, 0, 1), ((int)summary["apps"]!, (int)summary["records"]!, (int)summary["shared"]!));
         }
 
         // The colleague goes on adding while the person moves to a new computer.
