@@ -307,7 +307,7 @@ public sealed partial class AdoptionCatalog
         var partial = target + ".partial-" + Guid.NewGuid().ToString("n")[..8];
         try
         {
-            if (withData) await CopyFolderAsync(AppDirectory(id), partial, cancellationToken, skip: withShare ? [] : SharedFiles).ConfigureAwait(false);
+            if (withData) await CopyFolderAsync(AppDirectory(id), partial, cancellationToken, skip: withShare ? LocalOnlyFiles : [.. SharedFiles, .. LocalOnlyFiles]).ConfigureAwait(false);
             else await CopyWithoutDataAsync(AppDirectory(id), partial, cancellationToken).ConfigureAwait(false);
             Bohm.Runtime.FolderMove.Move(partial, target);
         }
@@ -1090,6 +1090,15 @@ public sealed partial class AdoptionCatalog
     // What a shared application keeps of the company server: the note with the owner's key, and the records last heard from it
     // (other people's). A copy that leaves as another application carries neither.
     private static readonly string[] SharedFiles = [SharingFileName, "records-mirror.json", "sharing-ended.json"];
+
+    /// <summary>
+    /// The name, in an application's folder, of the note that this computer's browser storage for the application already holds
+    /// what the folder's copy of it (<c>browser-stores.json</c>) says. Only this computer can know that: no copy carries it, so a copy
+    /// taken in elsewhere fills that computer's browser storage from the folder once, before the application first runs there.
+    /// </summary>
+    public const string BrowserStoresHereFileName = "browser-stores.here";
+
+    private static readonly string[] LocalOnlyFiles = [BrowserStoresHereFileName];
 
     /// <summary>Where application <paramref name="id"/> notes the company server it is shared on, when it is.</summary>
     public string SharingFile(string id)

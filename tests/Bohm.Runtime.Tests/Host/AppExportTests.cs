@@ -243,6 +243,57 @@ public sealed class AppExportTests : IAsyncLifetime
     private static Task<HttpResponseMessage> ImportAsync(RunningHost host, string folder) =>
         host.ControlClient().PostAsync("/__control/apps/import", new StringContent(folder, Encoding.UTF8));
 
+    // IndexedDB is the browser's, not the runtime's: the page mirrors it into the folder, so a copy carries it. Only this computer
+    // knows its browser storage already holds it — a copy leaves that note out, and where the copy is taken in the application's
+    // databases are filled from the folder, once, before it runs.
+    [Fact]
+    public async Task What_a_page_keeps_in_IndexedDB_goes_with_a_copy_and_is_put_back_first_where_the_copy_is_taken_in()
+    {
+        var id = await _host.AdoptAsync("<!doctype html><title>Lockers</title><script>indexedDB.open('lockers', 1);</script>");
+        const string mirror = """{"databases":[{"name":"lockers","version":1,"stores":[{"name":"rows","keyPath":"id","autoIncrement":false,"indexes":[],"records":[["a1",{"id":"a1","who":"Kim"}]]}]}]}""";
+        using var app = _host.ClientForApp(id);
+        using (var page = await app.GetAsync("/", TestContext.Current.CancellationToken))
+        {
+            var html = await page.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.Contains("\"mirrorStores\":true", html, StringComparison.Ordinal);
+        }
+
+        using (var refused = await app.PostAsync("/__bohm/stores", new StringContent(mirror, Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken))
+            HttpAssert.Status(HttpStatusCode.Forbidden, refused); // not from the page's own script
+        using (var kept = await SendFromPageAsync(app, "/__bohm/stores", mirror))
+            HttpAssert.Status(HttpStatusCode.NoContent, kept);
+        var folder = Path.Combine(_host.DataRoot, "adopted", id);
+        Assert.Equal(mirror, await File.ReadAllTextAsync(Path.Combine(folder, "browser-stores.json"), TestContext.Current.CancellationToken));
+
+        var target = Path.Combine(_out, "Lockers (Bohm)");
+        using (var exported = await ExportAsync(id, target)) HttpAssert.Status(HttpStatusCode.OK, exported);
+        Assert.True(File.Exists(Path.Combine(target, "browser-stores.json")));
+        Assert.False(File.Exists(Path.Combine(target, "browser-stores.here")));
+
+        // As the copy taken in on another computer: the folder has the mirror, not the note.
+        File.Delete(Path.Combine(folder, "browser-stores.here"));
+        using (var first = await app.GetAsync("/", TestContext.Current.CancellationToken))
+        {
+            var html = await first.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+            Assert.Contains("/__bohm/stores/restored", html, StringComparison.Ordinal);
+            Assert.Contains("\"who\":\"Kim\"", html, StringComparison.Ordinal);
+            Assert.DoesNotContain("indexedDB.open('lockers', 1)", html, StringComparison.Ordinal);
+        }
+        using (var early = await SendFromPageAsync(app, "/__bohm/stores", """{"databases":[]}"""))
+            HttpAssert.Status(HttpStatusCode.Conflict, early); // a page that started empty does not replace the copy
+        using (var restored = await SendFromPageAsync(app, "/__bohm/stores/restored", ""))
+            HttpAssert.Status(HttpStatusCode.NoContent, restored);
+        using (var then = await app.GetAsync("/", TestContext.Current.CancellationToken))
+            Assert.Contains("indexedDB.open('lockers', 1)", await then.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
+    }
+
+    private static Task<HttpResponseMessage> SendFromPageAsync(HttpClient app, string path, string body)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+        request.Headers.Add("X-Bohm-Request", "1");
+        return app.SendAsync(request, TestContext.Current.CancellationToken);
+    }
+
     private Task<HttpResponseMessage> ExportAsync(string id, string target) =>
         _host.ControlClient().PostAsync($"/__control/apps/{id}/export", new StringContent(target, Encoding.UTF8));
 }

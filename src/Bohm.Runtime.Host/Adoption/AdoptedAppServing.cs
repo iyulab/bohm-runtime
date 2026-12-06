@@ -152,6 +152,12 @@ internal static class AdoptedAppServing
             return;
         }
 
+        if (path == BrowserStores.Path || path == BrowserStores.RestoredPath)
+        {
+            await BrowserStores.HandleAsync(context, catalog, appId).ConfigureAwait(false);
+            return;
+        }
+
         if (path == UsagePath)
         {
             await UsageEndpoint.HandleAsync(context, appId).ConfigureAwait(false);
@@ -221,6 +227,13 @@ internal static class AdoptedAppServing
             return;
         }
 
+        // Taken in from a copy made on another computer: its browser storage is filled from the folder first, once.
+        if (BrowserStores.MustRestore(catalog, appId))
+        {
+            await BrowserStores.ServeRestorePageAsync(context, catalog, appId).ConfigureAwait(false);
+            return;
+        }
+
         var page = channel.Open(context, appId, app.Storage.GetItems());
         var records = UsesRecords(html) ? await RecordsScriptAsync(context, app, page.Tab).ConfigureAwait(false) : null;
         var (body, charset) = Inject(context, html, page, app, appId, records);
@@ -275,7 +288,7 @@ internal static class AdoptedAppServing
     internal static InjectedDocument Inject(HttpContext context, byte[] html, ChannelPage page, OpenApp? app, string appId, string? records = null)
     {
         var problems = context.RequestServices.GetRequiredService<ProblemReports>();
-        var before = (app is null ? "" : AssetServing.ImportMap(app.Assets)) + "<script>" + page.Script + "</script><script>" + RuntimeScript(context, appId, page.Tab) + "</script>"
+        var before = (app is null ? "" : AssetServing.ImportMap(app.Assets)) + "<script>" + page.Script + "</script><script>" + RuntimeScript(context, appId, page.Tab, MirrorsStores(html)) + "</script>"
             + (records is null ? "" : "<script>" + records + "</script>");
         // Reported lines count every line the injected markup adds before the document's own first line.
         string Markup(int lineOffset) => before + "<script>" + problems.Script(page.Tab, lineOffset) + "</script>";
@@ -307,16 +320,21 @@ internal static class AdoptedAppServing
         return Sharing.RecordsEndpoint.Script(Sharing.RecordsEndpoint.Path, new Dictionary<string, string> { [RequestHeader] = "1" }, "same-origin", tab, me, seed);
     }
 
-    private static string RuntimeScript(HttpContext context, string appId, string tab)
+    // A page that keeps things in IndexedDB: its databases are mirrored into the application's folder (BrowserStores).
+    private static bool MirrorsStores(byte[] html) =>
+        Bohm.Runtime.Adoption.PageCompatibility.OtherStores(System.Text.Encoding.UTF8.GetString(html)).Contains(Bohm.Runtime.Adoption.PageCompatibility.IndexedDb);
+
+    private static string RuntimeScript(HttpContext context, string appId, string tab, bool mirrorStores)
     {
         var boot = JsonSerializer.Serialize(new Boot(tab, Llm.LlmProviders.Placeholder(appId),
             Llm.LlmProviders.All.Select(p => p.Host).ToList(),
-            context.RequestServices.GetRequiredService<Llm.AnswerModel>().Current?.Endpoint.AbsoluteUri), BootJson.Default.Boot);
+            context.RequestServices.GetRequiredService<Llm.AnswerModel>().Current?.Endpoint.AbsoluteUri, mirrorStores), BootJson.Default.Boot);
         return ShimTemplate.Value.Replace("__BOHM_BOOT__", boot, StringComparison.Ordinal);
     }
 
     /// <param name="CompanyBase">The organization's model server's base address, when one is set: an application written for it calls it directly.</param>
-    internal sealed record Boot(string Tab, string LlmPlaceholder, IReadOnlyList<string> LlmHosts, string? CompanyBase);
+    /// <param name="MirrorStores">The page keeps things in IndexedDB: mirror its databases into the application's folder.</param>
+    internal sealed record Boot(string Tab, string LlmPlaceholder, IReadOnlyList<string> LlmHosts, string? CompanyBase, bool MirrorStores = false);
 }
 
 /// <summary>

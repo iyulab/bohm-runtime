@@ -112,6 +112,75 @@
     }, 5000);
   });
 
+  // The application's IndexedDB, mirrored into its folder (the runtime does not hold the browser's storage): a copy of the folder -
+  // a backup, an export - then carries it, and the runtime fills the databases from it on a computer that does not hold them yet.
+  // Taken a moment after the page has drawn, after each change (gathered), and as the page is left. Only for a page that uses it.
+  if (boot.mirrorStores && window.indexedDB && indexedDB.databases) {
+    var mirrorTimer = 0;
+    var encode = function (v) {
+      if (v instanceof Date) return { $b: "d", v: v.toISOString() };
+      if (Array.isArray(v)) return v.map(encode);
+      if (v instanceof Map) return { $b: "m", v: Array.from(v.entries()).map(function (p) { return [encode(p[0]), encode(p[1])]; }) };
+      if (v instanceof Set) return { $b: "s", v: Array.from(v.values()).map(encode) };
+      if (v === null || typeof v !== "object") return typeof v === "function" ? undefined : v;
+      if (v instanceof Blob || v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return null;
+      var out = {};
+      Object.keys(v).forEach(function (k) { out[k] = encode(v[k]); });
+      return Object.prototype.hasOwnProperty.call(v, "$b") ? { $b: "o", v: out } : out;
+    };
+    var readDatabase = function (info) {
+      return new Promise(function (resolve) {
+        var open = indexedDB.open(info.name);
+        open.onerror = function () { resolve(null); };
+        open.onupgradeneeded = function () { open.transaction.abort(); };
+        open.onsuccess = function () {
+          var db = open.result;
+          var names = Array.from(db.objectStoreNames);
+          var result = { name: db.name, version: db.version, stores: [] };
+          if (names.length === 0) { db.close(); resolve(result); return; }
+          var tx = db.transaction(names, "readonly");
+          names.forEach(function (n) {
+            var store = tx.objectStore(n);
+            var entry = { name: n, keyPath: store.keyPath, autoIncrement: store.autoIncrement, indexes: [], records: [] };
+            Array.from(store.indexNames).forEach(function (i) {
+              var index = store.index(i);
+              entry.indexes.push({ name: index.name, keyPath: index.keyPath, unique: index.unique, multiEntry: index.multiEntry });
+            });
+            store.openCursor().onsuccess = function (e) {
+              var cursor = e.target.result;
+              if (!cursor) return;
+              entry.records.push([encode(cursor.primaryKey), encode(cursor.value)]);
+              cursor.continue();
+            };
+            result.stores.push(entry);
+          });
+          tx.oncomplete = function () { db.close(); resolve(result); };
+          tx.onerror = tx.onabort = function () { db.close(); resolve(null); };
+        };
+      });
+    };
+    var mirror = function () {
+      mirrorTimer = 0;
+      indexedDB.databases().then(function (list) {
+        return Promise.all(list.filter(function (d) { return d.name; }).map(readDatabase));
+      }).then(function (databases) {
+        databases = databases.filter(function (d) { return d; });
+        nativeFetch("/__bohm/stores", {
+          method: "POST", credentials: "same-origin", keepalive: false,
+          headers: { "Content-Type": "application/json", "X-Bohm-Request": "1" },
+          body: JSON.stringify({ databases: databases })
+        }).catch(function () { /* the next change tries again */ });
+      }, function () { /* not readable: nothing mirrored */ });
+    };
+    var soon = function () { if (!mirrorTimer) mirrorTimer = setTimeout(mirror, 1500); };
+    ["put", "add", "delete", "clear"].forEach(function (m) {
+      var original = IDBObjectStore.prototype[m];
+      IDBObjectStore.prototype[m] = function () { soon(); return original.apply(this, arguments); };
+    });
+    window.addEventListener("load", function () { setTimeout(mirror, 3000); });
+    window.addEventListener("pagehide", function () { if (mirrorTimer) { clearTimeout(mirrorTimer); mirror(); } });
+  }
+
   // AI provider calls. An application that asks for a provider's API key with prompt() gets a
   // placeholder instead of a dialog; its requests to a known provider go to the same origin, where
   // the runtime puts the real key in and relays them. The key itself never enters the page.
