@@ -49,6 +49,29 @@ public static partial class PageCompatibility
         return findings;
     }
 
+    /// <summary>Keeps its data in the Cache Storage API (<c>caches.open</c>).</summary>
+    public const string CacheStorage = "cache-storage";
+
+    /// <summary>Keeps its data in the origin's private file system (<c>navigator.storage.getDirectory</c>).</summary>
+    public const string FileSystem = "file-system";
+
+    /// <summary>
+    /// The stores other than <c>localStorage</c> that <paramref name="html"/> may keep something in, in a fixed order — whether or
+    /// not it also writes <c>localStorage</c>. Read wide, from any mention (an alias, a storage library loaded by name), since what
+    /// is kept there is not read by the runtime: a store named here that holds nothing costs a question, one missed costs records.
+    /// </summary>
+    public static IReadOnlyList<string> OtherStores(string html)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        var stores = new List<string>();
+        if (IndexedDbMention().IsMatch(html)) stores.Add(IndexedDb);
+        if (html.Contains("sessionStorage", StringComparison.Ordinal)) stores.Add(SessionStorage);
+        if (CookieMention().IsMatch(html)) stores.Add(Cookies);
+        if (CacheMention().IsMatch(html)) stores.Add(CacheStorage);
+        if (html.Contains("getDirectory", StringComparison.Ordinal)) stores.Add(FileSystem);
+        return stores;
+    }
+
     private static bool IsHostOf(string host, string relayed) =>
         host.Equals(relayed, StringComparison.OrdinalIgnoreCase) || host.EndsWith("." + relayed, StringComparison.OrdinalIgnoreCase);
 
@@ -60,6 +83,16 @@ public static partial class PageCompatibility
 
     [GeneratedRegex(@"\bsessionStorage\s*(?:\.\s*setItem\b|\[)")]
     private static partial Regex SessionStorageWrite();
+
+    // IndexedDB by name, or a library that keeps things in it (localForage, Dexie, idb-keyval, PouchDB) — named in a script or its address.
+    [GeneratedRegex(@"\bindexedDB\b|localforage|\bDexie\b|idb-keyval|\bPouchDB\b", RegexOptions.IgnoreCase)]
+    private static partial Regex IndexedDbMention();
+
+    [GeneratedRegex(@"\bdocument\s*\.\s*cookie\b|\bcookieStore\b")]
+    private static partial Regex CookieMention();
+
+    [GeneratedRegex(@"\bcaches\s*\.\s*(?:open|match)\b")]
+    private static partial Regex CacheMention();
 
     // An assignment, not a comparison.
     [GeneratedRegex(@"\bdocument\s*\.\s*cookie\s*=(?!=)")]

@@ -290,12 +290,14 @@ internal static class AppSharing
         }
 
         if (connection is null) return new JsonObject { ["state"] = "needs-server" };
-        // An application that does not keep its records one by one is changed first — whether or not what it keeps is recognised.
-        // On the server its storage lasts only as long as a page: anything it keeps there would be lost. What is recognised comes
-        // along as records; what is not is named, as staying here.
+        // An application that does not keep its records one by one is changed first — whether or not what it keeps is recognised,
+        // and whether or not it kept them one by one before (a version gone back to). On the server its storage lasts only as long
+        // as a page: anything it keeps there would be lost. What is recognised comes along as records; what is not — and the
+        // stores the runtime does not read — is named, as staying here until the changed version carries it.
         var items = app.Storage.GetItems();
-        var html = app.Records.HasLedger ? null : await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
-        if (html is not null && !AdoptedAppServing.UsesRecords(html) && (RecordLists.KeepsInStorage(Encoding.UTF8.GetString(html)) || items.Count > 0))
+        var html = Encoding.UTF8.GetString(await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false));
+        var stores = Bohm.Runtime.Adoption.PageCompatibility.OtherStores(html);
+        if (!AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && (RecordLists.KeepsInStorage(html) || items.Count > 0))
         {
             var lists = RecordLists.Find(items);
             return new JsonObject
@@ -304,15 +306,20 @@ internal static class AppSharing
                 ["lists"] = new JsonArray([.. lists.Select(l => l.Key).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
                 ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList()),
                 ["unrecognized"] = new JsonArray([.. RecordLists.Unrecognized(items, lists).Select(k => (JsonNode)k)]),
+                ["stores"] = new JsonArray([.. stores.Select(k => (JsonNode)k)]),
             };
         }
         var kept = app.Records.HasLedger ? (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).List() : [];
-        // Changed to keep records one by one, it carries what was kept in a shape not recognised itself, when it first opens: until
-        // then those records are still only in storage — not shared yet.
-        var carrying = kept.Count == 0 && RecordLists.Unrecognized(items, RecordLists.Find(items)).Count > 0;
+        // Changed to keep records one by one, it carries what was kept in a shape not recognised — or in a store the runtime does not
+        // read — itself, when it first opens: until then those records are still only on this computer, not shared yet. With none
+        // carried, nothing says there were none: the person is told before anything goes up.
+        var carrying = kept.Count == 0 && (RecordLists.Unrecognized(items, RecordLists.Find(items)).Count > 0 || stores.Count > 0);
         return new JsonObject
         {
             ["state"] = carrying ? "carrying" : "ready", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
+            // Not keeping records one by one, running script, and keeping nothing found: where it keeps things — if it does — was not
+            // found. Said as such, never as no records.
+            ["unseen"] = !AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && RecordLists.RunsScript(html),
             ["collections"] = Collections([.. kept.GroupBy(r => r.Collection, StringComparer.Ordinal)
                 .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))]),
         };

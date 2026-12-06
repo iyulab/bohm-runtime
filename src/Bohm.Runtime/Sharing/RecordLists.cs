@@ -92,9 +92,11 @@ public static class RecordLists
     };
 
     /// <summary>
-    /// Keys of <paramref name="items"/> holding structured data (a JSON object or array with something in it) that none of
-    /// <paramref name="lists"/> takes whole — kept in a shape not recognised: records kept one key each, a list kept deeper, or
-    /// settings. They stay on this computer when the application is shared.
+    /// Keys of <paramref name="items"/> that none of <paramref name="lists"/> takes whole and that may hold records, kept in a shape
+    /// not recognised: structured data (a JSON object or array with something in it — records kept one key each, a list kept
+    /// deeper, or settings), or text of more than one line or longer than a setting (<see cref="TextLength"/> characters) —
+    /// records written as lines, say. A short value of one line is a setting. They stay on this computer when the application is
+    /// shared.
     /// </summary>
     public static IReadOnlyList<string> Unrecognized(IReadOnlyDictionary<string, string> items, IReadOnlyList<RecordList> lists)
     {
@@ -102,23 +104,41 @@ public static class RecordLists
         var left = new List<string>();
         foreach (var (key, value) in items.OrderBy(i => i.Key, StringComparer.Ordinal))
         {
-            if (taken.Contains(key) || value.Length < 3 || value.TrimStart()[0] is not ('[' or '{')) continue;
+            if (taken.Contains(key) || value.Length < 3) continue;
+            JsonNode? root = null;
             try
             {
-                if (JsonNode.Parse(value) is JsonObject { Count: > 0 } or JsonArray { Count: > 0 }) left.Add(key);
+                root = JsonNode.Parse(value);
             }
             catch (JsonException)
             {
-                // Not JSON: a setting.
+                // Not JSON: text.
             }
+
+            var text = root is JsonValue scalar && scalar.TryGetValue<string>(out var inner) ? inner : root is null ? value : null;
+            if (root is JsonObject { Count: > 0 } or JsonArray { Count: > 0 } || text is not null && IsTextOfRecords(text)) left.Add(key);
         }
 
         return left;
     }
 
-    /// <summary>Whether <paramref name="html"/> keeps anything in the page's storage.</summary>
+    /// <summary>Text longer than this is not a setting: it may hold records.</summary>
+    public const int TextLength = 200;
+
+    private static bool IsTextOfRecords(string text) => text.Length > TextLength || text.Trim().Contains('\n', StringComparison.Ordinal);
+
+    /// <summary>
+    /// Whether <paramref name="html"/> keeps anything in the page's storage — any Web Storage it names (<c>localStorage</c>, also
+    /// reached as <c>window["local" + "Storage"]</c>), or a store the runtime does not read (<see cref="Adoption.PageCompatibility.OtherStores"/>).
+    /// </summary>
     public static bool KeepsInStorage(string html) =>
-        html.Contains("localStorage", StringComparison.Ordinal) || html.Contains("sessionStorage", StringComparison.Ordinal);
+        html.Contains("Storage", StringComparison.Ordinal) || Adoption.PageCompatibility.OtherStores(html).Count > 0;
+
+    /// <summary>
+    /// Whether <paramref name="html"/> runs script: an application that keeps nothing anywhere this runtime can name may still
+    /// keep things, in a way not foreseen — so it is never said to hold no records, only that where it keeps them was not found.
+    /// </summary>
+    public static bool RunsScript(string html) => html.Contains("<script", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsCollection(JsonNode? node) =>
         node is JsonArray a && a.Count > 0 && a.All(n => n is JsonObject) || node is JsonObject o && o.Count >= 2 && o.All(p => p.Value is JsonObject);

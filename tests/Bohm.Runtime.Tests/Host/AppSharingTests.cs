@@ -476,6 +476,78 @@ public sealed partial class AppSharingTests
         Assert.Equal("ready", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{plain}/sharing")).Body["state"]);
     }
 
+    [Fact]
+    public async Task Records_kept_as_text_or_in_a_store_the_runtime_does_not_read_are_never_shared_as_none_without_saying_so()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        async Task<JsonObject> SharingAsync(string id) => (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{id}/sharing")).Body;
+        async Task ReviseAsync(string id, string html)
+        {
+            using var revised = await desktop.ControlClient().PostAsync($"/__control/apps/{id}/revisions", new ByteArrayContent(Encoding.UTF8.GetBytes(html)), Cancel);
+            Assert.Equal(HttpStatusCode.Created, revised.StatusCode);
+        }
+
+        // Records written as lines of text: named as not recognised, and the changed version is carrying them until some come in.
+        var text = await desktop.AdoptAsync(ListApp);
+        var page = await desktop.LoadAsync(text);
+        using (await desktop.PostStorageAsync(text, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"ledgerText","value":"노트북\t김\t12-01\n모니터\t이\t12-02"},{"seq":2,"op":"set","key":"theme","value":"dark"}]}""")) { }
+        var needs = await SharingAsync(text);
+        Assert.Equal("needs-records", (string?)needs["state"]);
+        Assert.Equal(["ledgerText"], ((JsonArray)needs["unrecognized"]!).Select(k => (string?)k));
+        await ReviseAsync(text, RecordsApp);
+        Assert.Equal("carrying", (string?)(await SharingAsync(text))["state"]);
+
+        // IndexedDB — however it is reached: an alias, a storage library loaded by name — or cookies, or session storage written as a
+        // property: nothing the runtime reads. Changed first, the store named, and the changed version that still reads it is carrying
+        // until records come in.
+        foreach (var (store, code) in new[]
+        {
+            ("indexeddb", "indexedDB.open('loans', 1);"),
+            ("indexeddb", "const s = window.indexedDB; s.open('loans', 1);"),
+            ("indexeddb", "</script><script src=\"https://cdn.example/localforage.min.js\"></script><script>localforage.setItem('loans', rows);"),
+            ("cookies", "document.cookie = 'loans=' + rows;"),
+            ("session-storage", "sessionStorage.draft = rows;"),
+        })
+        {
+            var id = await desktop.AdoptAsync($"<!doctype html><title>우산 대여</title><script>{code}</script>");
+            needs = await SharingAsync(id);
+            Assert.Equal("needs-records", (string?)needs["state"]);
+            Assert.Equal([store], ((JsonArray)needs["stores"]!).Select(k => (string?)k));
+            await ReviseAsync(id, RecordsApp.Replace("</script>", code + "</script>", StringComparison.Ordinal));
+            Assert.Equal("carrying", (string?)(await SharingAsync(id))["state"]);
+        }
+
+        // Web Storage reached by a built name: changed first too.
+        var built = await desktop.AdoptAsync("<!doctype html><title>장부</title><script>const box = window['local' + 'Storage'];</script>");
+        Assert.Equal("needs-records", (string?)(await SharingAsync(built))["state"]);
+
+        // Script, and nowhere it keeps things found: ready, but said as not found — never as holding no records.
+        var calc = await desktop.AdoptAsync("<!doctype html><title>계산기</title><script>document.title = String(1 + 1);</script>");
+        var ready = await SharingAsync(calc);
+        Assert.Equal("ready", (string?)ready["state"]);
+        Assert.True((bool?)ready["unseen"]);
+        var plain = await desktop.AdoptAsync("<!doctype html><title>안내</title><p>1 + 1</p>");
+        Assert.False((bool?)(await SharingAsync(plain))["unseen"]);
+
+        // Changed while it kept nothing, gone back to the earlier code, and records added there: changed first again — not shared as
+        // it stands — and the empty ledger the first change left takes them in.
+        var back = await desktop.AdoptAsync(ListApp);
+        await ReviseAsync(back, RecordsApp);
+        using (var restored = await desktop.ControlClient().PostAsync($"/__control/apps/{back}/revisions/1/restore", null, Cancel))
+            Assert.Equal(HttpStatusCode.Created, restored.StatusCode);
+        page = await desktop.LoadAsync(back);
+        using (await desktop.PostStorageAsync(back, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"title\":\"어린 왕자\"},{\"title\":\"코스모스\"}]"}]}""")) { }
+        Assert.Equal("needs-records", (string?)(await SharingAsync(back))["state"]);
+        await ReviseAsync(back, RecordsApp);
+        var records = await DesktopRecordsAsync(desktop, back, HttpMethod.Get);
+        Assert.Equal(["어린 왕자", "코스모스"], ((JsonArray)records["changes"]!).Select(r => (string?)r!["v"]!["title"]));
+        Assert.Equal("ready", (string?)(await SharingAsync(back))["state"]);
+    }
+
     [GeneratedRegex(@"/a/(?<slug>[a-z0-9]+)/#k=(?<key>[a-z0-9]+)$")]
     private static partial Regex LinkShape();
 }

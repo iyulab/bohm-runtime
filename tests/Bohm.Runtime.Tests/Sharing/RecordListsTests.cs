@@ -51,4 +51,27 @@ public sealed class RecordListsTests
         Assert.Equal(["visits"], lists.Select(l => l.Collection));
         Assert.Equal(["edu", "rental:1", "theme"], RecordLists.Unrecognized(items, lists));
     }
+
+    [Fact]
+    public void Text_of_more_than_one_line_or_longer_than_a_setting_may_hold_records_and_is_named()
+    {
+        var items = new Dictionary<string, string>
+        {
+            ["ledgerText"] = "노트북\t김\n모니터\t이",
+            ["memo"] = new string('가', RecordLists.TextLength + 1),
+            ["quoted"] = "\"a\\nb\"",
+            ["view"] = "week",
+            ["count"] = "12",
+        };
+
+        Assert.Equal(["ledgerText", "memo", "quoted"], RecordLists.Unrecognized(items, RecordLists.Find(items)));
+    }
+
+    [Fact]
+    public void A_page_keeping_things_only_in_a_store_the_runtime_does_not_read_keeps_things_in_storage()
+    {
+        Assert.True(RecordLists.KeepsInStorage("<script>indexedDB.open('a', 1)</script>"));
+        Assert.True(RecordLists.KeepsInStorage("<script>caches.open('v1')</script>"));
+        Assert.False(RecordLists.KeepsInStorage("<p>1 + 1</p>"));
+    }
 }
