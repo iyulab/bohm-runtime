@@ -442,6 +442,40 @@ public sealed partial class AppSharingTests
         Assert.Equal("ready", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body["state"]);
     }
 
+    [Fact]
+    public async Task An_application_that_keeps_things_in_storage_in_a_shape_not_recognised_is_still_changed_first_and_told_what_stays()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+
+        // Records kept one key each: not recognised as a list, so named as staying — and the application is changed before it goes.
+        var perKey = await desktop.AdoptAsync(ListApp);
+        var page = await desktop.LoadAsync(perKey);
+        using (await desktop.PostStorageAsync(perKey, page,
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"rental:a","value":"{\"item\":\"모니터\"}"},{"seq":2,"op":"set","key":"rental:b","value":"{\"item\":\"의자\"}"},{"seq":3,"op":"set","key":"theme","value":"dark"}]}""")) { }
+        var (status, needs) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{perKey}/sharing");
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Equal("needs-records", (string?)needs["state"]);
+        Assert.Empty((JsonArray)needs["lists"]!);
+        Assert.Equal(["rental:a", "rental:b"], ((JsonArray)needs["unrecognized"]!).Select(k => (string?)k));
+
+        // Changed to keep records, it carries those itself when it opens: until something comes in, it is said to be carrying.
+        using (var revised = await desktop.ControlClient().PostAsync($"/__control/apps/{perKey}/revisions", new ByteArrayContent(Encoding.UTF8.GetBytes(RecordsApp)), Cancel))
+            Assert.Equal(HttpStatusCode.Created, revised.StatusCode);
+        Assert.Equal("carrying", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{perKey}/sharing")).Body["state"]);
+        await DesktopRecordsAsync(desktop, perKey, HttpMethod.Post, Write("d0", 1, "r0", 0, "모니터", "박지민"));
+        Assert.Equal("ready", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{perKey}/sharing")).Body["state"]);
+
+        // Nothing stored yet, but it writes storage: what people add there would not last on the server — changed first too.
+        var empty = await desktop.AdoptAsync(ListApp);
+        Assert.Equal("needs-records", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{empty}/sharing")).Body["state"]);
+
+        // Keeping nothing at all: nothing to change.
+        var plain = await desktop.AdoptAsync("<!doctype html><title>계산기</title><p>1 + 1</p>");
+        Assert.Equal("ready", (string?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{plain}/sharing")).Body["state"]);
+    }
+
     [GeneratedRegex(@"/a/(?<slug>[a-z0-9]+)/#k=(?<key>[a-z0-9]+)$")]
     private static partial Regex LinkShape();
 }

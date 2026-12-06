@@ -50,13 +50,13 @@ internal static class AppSharing
         switch (request.Method, rest)
         {
             case ("GET", []):
-                await WriteAsync(response, await ViewAsync(app, server, clients, cancel, services, appId).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                await WriteAsync(response, await ViewAsync(app, catalog, appId, server, clients, cancel, services).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 return;
 
             case ("POST", []):
             {
-                var view = await ViewAsync(app, server, clients, cancel).ConfigureAwait(false);
-                if ((string?)view["state"] != "ready" || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection)
+                var view = await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false);
+                if ((string?)view["state"] is not ("ready" or "carrying") || await server.ConnectionAsync(cancel).ConfigureAwait(false) is not { } connection)
                 {
                     response.StatusCode = StatusCodes.Status409Conflict;
                     await WriteAsync(response, view, cancel).ConfigureAwait(false);
@@ -97,7 +97,7 @@ internal static class AppSharing
 
                 await app.Records.SaveShareAsync(new AppShare(connection.Address, slug, title, DateTimeOffset.UtcNow, [], ownerKey,
                     (string?)answer["ownerName"] ?? connection.PersonName, adopted.Revision), cancel).ConfigureAwait(false);
-                await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                await WriteAsync(response, await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 return;
             }
 
@@ -122,7 +122,7 @@ internal static class AppSharing
                 if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share)
                 {
                     response.StatusCode = StatusCodes.Status409Conflict;
-                    await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                    await WriteAsync(response, await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                     return;
                 }
 
@@ -145,7 +145,7 @@ internal static class AppSharing
 
                 var link = $"{share.Address.TrimEnd('/')}/a/{share.Slug}/#k={key}";
                 await app.Records.SaveShareAsync(share with { People = [.. share.People, new AppSharePerson(id, name, link, DateTimeOffset.UtcNow)] }, cancel).ConfigureAwait(false);
-                var view = await ViewAsync(app, server, clients, cancel).ConfigureAwait(false);
+                var view = await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false);
                 view["invited"] = new JsonObject { ["id"] = id, ["name"] = name, ["link"] = link };
                 await WriteAsync(response, view, cancel).ConfigureAwait(false);
                 return;
@@ -156,7 +156,7 @@ internal static class AppSharing
                 if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share || share.People.All(p => p.Id != personId))
                 {
                     response.StatusCode = StatusCodes.Status409Conflict;
-                    await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                    await WriteAsync(response, await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                     return;
                 }
 
@@ -173,7 +173,7 @@ internal static class AppSharing
                 }
 
                 await app.Records.SaveShareAsync(share with { People = [.. share.People.Where(p => p.Id != personId)] }, cancel).ConfigureAwait(false);
-                await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                await WriteAsync(response, await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 return;
             }
 
@@ -182,7 +182,7 @@ internal static class AppSharing
                 if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is not { } share)
                 {
                     response.StatusCode = StatusCodes.Status409Conflict;
-                    await WriteAsync(response, await ViewAsync(app, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
+                    await WriteAsync(response, await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false), cancel).ConfigureAwait(false);
                     return;
                 }
 
@@ -203,7 +203,7 @@ internal static class AppSharing
                 }
 
                 await app.Records.EndShareAsync(final.Changes, cancel).ConfigureAwait(false);
-                var ended = await ViewAsync(app, server, clients, cancel).ConfigureAwait(false);
+                var ended = await ViewAsync(app, catalog, appId, server, clients, cancel).ConfigureAwait(false);
                 ended["took"] = final.Changes.Count;
                 await WriteAsync(response, ended, cancel).ConfigureAwait(false);
                 return;
@@ -248,11 +248,11 @@ internal static class AppSharing
         await app.Records.SaveShareAsync(share with { Revision = sent ? adopted.Revision : share.Revision, RevisionUnsent = !sent }, cancel).ConfigureAwait(false);
     }
 
-    private static async Task<JsonObject> ViewAsync(OpenApp app, CompanyServerClient server, IHttpClientFactory clients, CancellationToken cancel,
-        IServiceProvider? resend = null, string? appId = null)
+    private static async Task<JsonObject> ViewAsync(OpenApp app, AdoptionCatalog catalog, string appId, CompanyServerClient server, IHttpClientFactory clients,
+        CancellationToken cancel, IServiceProvider? resend = null)
     {
         var connection = await server.ConnectionAsync(cancel).ConfigureAwait(false);
-        if (resend is not null && appId is not null && await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { RevisionUnsent: true })
+        if (resend is not null && await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { RevisionUnsent: true })
             await SendRevisionAsync(resend, appId, cancel).ConfigureAwait(false);
         if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
         {
@@ -290,17 +290,29 @@ internal static class AppSharing
         }
 
         if (connection is null) return new JsonObject { ["state"] = "needs-server" };
-        if (!app.Records.HasLedger && RecordLists.Find(app.Storage.GetItems()) is { Count: > 0 } lists)
+        // An application that does not keep its records one by one is changed first — whether or not what it keeps is recognised.
+        // On the server its storage lasts only as long as a page: anything it keeps there would be lost. What is recognised comes
+        // along as records; what is not is named, as staying here.
+        var items = app.Storage.GetItems();
+        var html = app.Records.HasLedger ? null : await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
+        if (html is not null && !AdoptedAppServing.UsesRecords(html) && (RecordLists.KeepsInStorage(Encoding.UTF8.GetString(html)) || items.Count > 0))
+        {
+            var lists = RecordLists.Find(items);
             return new JsonObject
             {
                 ["state"] = "needs-records", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
                 ["lists"] = new JsonArray([.. lists.Select(l => l.Key).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
                 ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList()),
+                ["unrecognized"] = new JsonArray([.. RecordLists.Unrecognized(items, lists).Select(k => (JsonNode)k)]),
             };
+        }
         var kept = app.Records.HasLedger ? (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).List() : [];
+        // Changed to keep records one by one, it carries what was kept in a shape not recognised itself, when it first opens: until
+        // then those records are still only in storage — not shared yet.
+        var carrying = kept.Count == 0 && RecordLists.Unrecognized(items, RecordLists.Find(items)).Count > 0;
         return new JsonObject
         {
-            ["state"] = "ready", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
+            ["state"] = carrying ? "carrying" : "ready", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
             ["collections"] = Collections([.. kept.GroupBy(r => r.Collection, StringComparer.Ordinal)
                 .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))]),
         };

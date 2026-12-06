@@ -73,14 +73,15 @@ public static class RecordLists
     }
 
     // The records <paramref name="node"/> is a list of: an array of objects (an empty one too, as a key's own value), or an object
-    // of objects keyed by id — two or more sharing a field name (settings grouped by topic share none), or one under a key with a
-    // digit in it — none of which is itself a collection.
+    // of objects keyed by id — every key has a digit in it, or is the value of a field of its object (settings grouped by name,
+    // like { light: {…}, dark: {…} }, are neither) — none of which is itself a collection. What is not surely records is left: an
+    // application whose storage is not recognised is changed all the same, and what was not recognised is said to stay.
     private static List<JsonObject>? Records(JsonNode? node, bool top) => node switch
     {
         JsonArray array when (top || array.Count > 0) && array.All(n => n is JsonObject) => [.. array.Select(n => (JsonObject)n!.DeepClone())],
         JsonObject map when map.All(p => p.Value is JsonObject record && record.Count > 0 && !record.Any(f => IsCollection(f.Value)))
-            && (map.Count >= 2 && map.Select(p => ((JsonObject)p.Value!).Select(f => f.Key)).Aggregate((x, y) => x.Intersect(y, StringComparer.Ordinal)).Any()
-                || map.Count == 1 && map.First().Key.Any(char.IsAsciiDigit)) =>
+            && map.Count > 0 && map.All(p => p.Key.Any(char.IsAsciiDigit)
+                || ((JsonObject)p.Value!).Any(f => f.Value is JsonValue v && v.TryGetValue<string>(out var s) && s == p.Key)) =>
             [.. map.Select(p =>
             {
                 var record = (JsonObject)p.Value!.DeepClone();
@@ -89,6 +90,35 @@ public static class RecordLists
             })],
         _ => null,
     };
+
+    /// <summary>
+    /// Keys of <paramref name="items"/> holding structured data (a JSON object or array with something in it) that none of
+    /// <paramref name="lists"/> takes whole — kept in a shape not recognised: records kept one key each, a list kept deeper, or
+    /// settings. They stay on this computer when the application is shared.
+    /// </summary>
+    public static IReadOnlyList<string> Unrecognized(IReadOnlyDictionary<string, string> items, IReadOnlyList<RecordList> lists)
+    {
+        var taken = lists.Select(l => l.Key).ToHashSet(StringComparer.Ordinal);
+        var left = new List<string>();
+        foreach (var (key, value) in items.OrderBy(i => i.Key, StringComparer.Ordinal))
+        {
+            if (taken.Contains(key) || value.Length < 3 || value.TrimStart()[0] is not ('[' or '{')) continue;
+            try
+            {
+                if (JsonNode.Parse(value) is JsonObject { Count: > 0 } or JsonArray { Count: > 0 }) left.Add(key);
+            }
+            catch (JsonException)
+            {
+                // Not JSON: a setting.
+            }
+        }
+
+        return left;
+    }
+
+    /// <summary>Whether <paramref name="html"/> keeps anything in the page's storage.</summary>
+    public static bool KeepsInStorage(string html) =>
+        html.Contains("localStorage", StringComparison.Ordinal) || html.Contains("sessionStorage", StringComparison.Ordinal);
 
     private static bool IsCollection(JsonNode? node) =>
         node is JsonArray a && a.Count > 0 && a.All(n => n is JsonObject) || node is JsonObject o && o.Count >= 2 && o.All(p => p.Value is JsonObject);

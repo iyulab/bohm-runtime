@@ -34,4 +34,21 @@ public sealed class RecordListsTests
         Assert.Equal(["l1", "l2"], lists[1].Records.Select(r => (string?)r["_id"]));
         Assert.Equal("data.rooms", lists[0].Property);
     }
+
+    [Fact]
+    public void Settings_named_by_topic_are_not_taken_for_records_and_what_is_not_recognised_is_named()
+    {
+        var items = new Dictionary<string, string>
+        {
+            ["visits"] = """[{"name":"김","org":"A"}]""",
+            ["theme"] = """{"light":{"bg":"#fff","fg":"#000"},"dark":{"bg":"#000","fg":"#fff"}}""",
+            ["rental:1"] = """{"item":"모니터"}""",
+            ["edu"] = """{"app":{"data":{"signups":[{"name":"이"}]}}}""",
+            ["view"] = "week",
+        };
+        var lists = RecordLists.Find(items);
+
+        Assert.Equal(["visits"], lists.Select(l => l.Collection));
+        Assert.Equal(["edu", "rental:1", "theme"], RecordLists.Unrecognized(items, lists));
+    }
 }
