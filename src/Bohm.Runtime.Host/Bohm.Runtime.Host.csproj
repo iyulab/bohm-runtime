@@ -44,7 +44,7 @@
        reads before a value is set, files from another host. The host carries it for the authoring layer it loads, which
        ships no dependencies of its own; its findings go back to the model that wrote the page instead of reaching the person. -->
   <ItemGroup>
-    <PackageReference Include="PageAssay" Version="0.2.0" />
+    <PackageReference Include="PageAssay" Version="0.3.0-local.1" /><!-- TODO(upstream): the published PageAssay 0.3.0 in place of this local build -->
   </ItemGroup>
 
   <!-- Each application on its own origin: security profile, injection, the storage channel, previews, ports. -->
