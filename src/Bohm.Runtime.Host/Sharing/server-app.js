@@ -146,6 +146,7 @@
     if (open && (who.revoked || who.endedBy !== null && who.endedBy !== undefined)) {
       closed = true;
       unsaved = 0;
+      $("who").textContent = "";   // nobody is looking any more, and this window is no longer in
       $("fresh").hidden = true;
       if (who.revoked) strip("bad", words.revoked, words.revokedOpen, "");
       else strip("bad", words.ended(who.endedBy), words.endedOpen(who.endedBy), "");

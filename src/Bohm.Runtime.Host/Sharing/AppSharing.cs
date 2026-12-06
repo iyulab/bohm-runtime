@@ -254,6 +254,7 @@ internal static class AppSharing
         if (await app.Records.ShareAsync(cancel).ConfigureAwait(false) is { } share)
         {
             var viewing = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var reachable = true;
             try
             {
                 if (await AsOwnerAsync(clients, share, HttpMethod.Get, "", null, cancel).ConfigureAwait(false) is { } told
@@ -261,9 +262,10 @@ internal static class AppSharing
                     foreach (var person in people.OfType<JsonObject>())
                         viewing[(string)person["id"]!] = (bool?)person["viewing"] ?? false;
             }
-            catch (HttpRequestException)
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancel.IsCancellationRequested)
             {
                 // Out of reach: nobody is shown as looking.
+                reachable = false;
             }
 
             return new JsonObject
@@ -272,6 +274,9 @@ internal static class AppSharing
                 ["address"] = share.Address,
                 ["title"] = share.Title,
                 ["ownerName"] = share.OwnerName,
+                ["reachable"] = reachable,
+                // As this computer last heard them: how many records ending it would bring back.
+                ["records"] = app.Records.Mirror.Page().Changes.Count,
                 ["revisionUnsent"] = share.RevisionUnsent,
                 ["ending"] = share.Ending,
                 ["people"] = new JsonArray(share.People.Select(p => (JsonNode)new JsonObject
