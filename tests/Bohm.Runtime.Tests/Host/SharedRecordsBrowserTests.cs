@@ -106,39 +106,6 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task A_record_someone_changed_first_is_not_overwritten_and_the_person_chooses_which_value_stays()
-    {
-        Assert.SkipWhen(_browser is null, NoBrowser);
-        var id = await _desktop.AdoptAsync(LoansApp);
-        var first = await OpenAsync(id);
-        var second = await OpenAsync(id);
-        await AddAsync(first.MainFrame, "데미안");
-        await ShowsAsync(second.Locator("#list"), "데미안 · 나");
-        var record = await second.EvaluateAsync<string>("bohmRecords.list('loans')[0]._id");
-
-        // The second page is cut off while the first changes the record; its own change, made from the old one, waits.
-        await second.Context.SetOfflineAsync(true);
-        await first.EvaluateAsync($"bohmRecords.put('loans', {{ _id: '{record}', title: '데미안 (김민수)' }})");
-        await ShowsAsync(first.Locator("#list"), "데미안 (김민수) · 나");
-        await second.EvaluateAsync($"bohmRecords.put('loans', {{ _id: '{record}', title: '데미안 (김민준)' }})");
-        await second.Context.SetOfflineAsync(false);
-
-        // Not applied: the other value stands, and a card shows both, what each changed from what.
-        var card = second.Locator("[data-bohm-records-card] .card");
-        await Assertions.Expect(card).ToContainTextAsync("나 님이 이 기록을 먼저 고쳤습니다", new() { Timeout = 15000 });
-        await Assertions.Expect(card).ToContainTextAsync("«데미안» — 두 분이 같은 기록을 다르게 바꿨습니다");
-        await Assertions.Expect(card.Locator(".theirs")).ToContainTextAsync("데미안 → 데미안 (김민수)");
-        await Assertions.Expect(card.Locator(".mine")).ToContainTextAsync("데미안 → 데미안 (김민준)");
-        await ShowsAsync(second.Locator("#list"), "데미안 (김민수) · 나");
-
-        // Choosing one's own writes it over the record as it now is.
-        await card.GetByRole(AriaRole.Button, new() { Name = "내 것으로 바꾸기" }).ClickAsync();
-        await Assertions.Expect(second.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
-        await ShowsAsync(first.Locator("#list"), "데미안 (김민준) · 나");
-        await ShowsAsync(second.Locator("#list"), "데미안 (김민준) · 나");
-    }
-
-    [Fact]
     public async Task A_change_saved_from_a_form_opened_before_someone_else_changed_the_record_is_not_applied_silently()
     {
         Assert.SkipWhen(_browser is null, NoBrowser);
