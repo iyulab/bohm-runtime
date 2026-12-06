@@ -3,9 +3,12 @@
 // to the ledger (on this computer, or on the company server the application is shared on), which gives it its place in
 // order, its time and its author.
 //
-//   bohmRecords.list(name)          -> [record]  the records of a collection, oldest first; each carries _id, _changedBy, _changedAt
+//   bohmRecords.list(name)          -> [record]  the records of a collection, oldest first; each carries _id, _changedBy, _changedAt,
+//                                                and _rev (the version it is; _unsaved while not kept yet)
 //   bohmRecords.get(name, id)       -> record or null
-//   bohmRecords.put(name, record)   -> record    adds one (no _id) or replaces the one with that _id
+//   bohmRecords.put(name, record)   -> record    adds one (no _id) or replaces the one with that _id; a record that still carries
+//                                                the _rev it was read with is a change of that version - if someone changed it
+//                                                since, it is a conflict, however long the person took to edit it
 //   bohmRecords.remove(name, id)
 //   bohmRecords.subscribe(name, fn) -> stop()    fn(list) after any change to the collection, the page's own or another person's
 //   bohmRecords.unsaved()           -> number of changes not yet kept by the ledger
@@ -52,6 +55,7 @@
   var listeners = new Map();         // collection -> Set(fn)
   var dirty = new Set();
   var notifyScheduled = false;
+  var versions = new Map();          // key + rev -> value of a version this page held before a newer one came (a few hundred)
   var was = new Map();               // operation number -> the record's value it was made from (what the person changed)
 
   // What this script itself says to the person (the conflict card), in their language: words come with the boot.
@@ -84,6 +88,7 @@
     out._id = pending ? pending.id : s.id;
     out._changedBy = pending ? boot.me : s.by;
     out._changedAt = pending ? pending.at : s.at;
+    out._rev = pending ? pending.base : s.rev;
     if (pending) out._unsaved = true;
     return out;
   }
@@ -150,12 +155,17 @@
     return response.json();
   }
 
-  function write(c, id, v) {
+  // rev: the version the change was made from, when the page says so (a record put back with the _rev it was read with).
+  // Without it the change is taken as made from what this page last heard. The value it changed from is only known when
+  // that version is the one this page holds.
+  function write(c, id, v, rev) {
     var k = key(c, id);
     var s = server.get(k);
     var before = local.get(k);
-    var op = { n: ++n, c: c, id: id, base: before ? before.base : (s ? s.rev : 0), v: v };
-    was.set(op.n, before ? before.was : (s ? copy(s.v) : null));
+    var heard = before ? before.base : (s ? s.rev : 0);
+    var base = typeof rev === "number" && rev >= 0 && rev <= heard ? rev : heard;
+    var op = { n: ++n, c: c, id: id, base: base, v: v };
+    was.set(op.n, before && base === before.base ? before.was : (s && base === s.rev ? copy(s.v) : (versions.get(k + "\u0000" + base) || null)));
     local.set(k, { c: c, id: id, v: v, base: op.base, n: op.n, at: new Date().toISOString(), was: was.get(op.n) });
     unacked.push(op);
     changed(c);
@@ -170,7 +180,7 @@
     var id = record._id ? String(record._id) : newId();
     var v = {};
     Object.keys(record).forEach(function (name) { if (name.charAt(0) !== "_") v[name] = copy(record[name]); });
-    write(c, id, v);
+    write(c, id, v, record._id && typeof record._rev === "number" ? record._rev : undefined);
     return get(c, id);
   }
 
@@ -215,7 +225,11 @@
   function take(s) {
     var k = key(s.c, s.id);
     var known = server.get(k);
-    if (!known || known.rev < s.rev) server.set(k, s);
+    if (!known || known.rev < s.rev) {
+      // The version it replaces stays known for a while: a change made from it (a form opened before) shows what it changed from.
+      if (known) { versions.set(k + "\u0000" + known.rev, copy(known.v)); if (versions.size > 500) versions.delete(versions.keys().next().value); }
+      server.set(k, s);
+    }
   }
 
   function pump() {

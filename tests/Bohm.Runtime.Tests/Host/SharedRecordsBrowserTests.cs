@@ -139,6 +139,37 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_change_saved_from_a_form_opened_before_someone_else_changed_the_record_is_not_applied_silently()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var id = await _desktop.AdoptAsync(LoansApp);
+        var first = await OpenAsync(id);
+        var second = await OpenAsync(id);
+        await AddAsync(first.MainFrame, "모모");
+        await ShowsAsync(second.Locator("#list"), "모모 · 나");
+
+        // The second person opens the record to edit it (the page keeps it as read); the first changes it meanwhile, and the
+        // second page hears that change well before its person saves - at the pace of a person, not of a race.
+        await second.EvaluateAsync("window.opened = bohmRecords.list('loans')[0]");
+        await first.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, bohmRecords.list('loans')[0], { title: '모모 (오세훈)' }))");
+        await ShowsAsync(second.Locator("#list"), "모모 (오세훈) · 나");
+        await second.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, window.opened, { title: '모모 (유재석)' }))");
+
+        var card = second.Locator("[data-bohm-records-card] .card");
+        await Assertions.Expect(card).ToContainTextAsync("나 님이 이 기록을 먼저 고쳤습니다", new() { Timeout = 15000 });
+        await Assertions.Expect(card.Locator(".theirs")).ToContainTextAsync("모모 → 모모 (오세훈)");
+        await Assertions.Expect(card.Locator(".mine")).ToContainTextAsync("모모 → 모모 (유재석)");
+        await ShowsAsync(first.Locator("#list"), "모모 (오세훈) · 나");
+
+        // Keeping the other person's leaves it; a change made from the version now shown goes through without a card.
+        await card.GetByRole(AriaRole.Button, new() { Name = "나 님 것 남기기" }).ClickAsync();
+        await ShowsAsync(second.Locator("#list"), "모모 (오세훈) · 나");
+        await second.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, bohmRecords.list('loans')[0], { title: '모모 (오세훈, 반납)' }))");
+        await ShowsAsync(first.Locator("#list"), "모모 (오세훈, 반납) · 나");
+        await Assertions.Expect(second.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
+    }
+
+    [Fact]
     public async Task A_colleague_opens_the_link_and_both_people_see_what_the_other_adds()
     {
         Assert.SkipWhen(_browser is null, NoBrowser);
