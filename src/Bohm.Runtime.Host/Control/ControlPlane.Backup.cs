@@ -18,7 +18,8 @@ namespace Bohm.Runtime.Host.Control;
 /// the local time: every application as its export (open data folded in first — see <see cref="AdoptionCatalog.ExportAsync(string, string, Bohm.Runtime.Storage.KeyValueStore?, CancellationToken)"/>),
 /// the person's AI choices, skills and tool servers, and the files under the data root that <c>with</c> names (relative paths — the caller's
 /// own). A list of every file with its SHA-256 (<c>backup.json</c>) is written, then every file is read back and compared before the folder
-/// takes its name. The newest <see cref="BackupsKept"/> copies are kept. Answers <c>{ folder, createdAt, apps, records, bytes }</c>.
+/// takes its name. The newest <see cref="BackupsKept"/> copies are kept. Answers <c>{ folder, createdAt, apps, records, bytes, shared, notCarried }</c> —
+/// <c>notCarried</c> names the applications whose page keeps things in the browser's IndexedDB and has not mirrored it into its folder yet.
 /// 400 <c>{ reason }</c>: <c>no-place</c> (<c>to</c> is not an existing folder) or <c>inside</c> (it is inside the data root); 409 <c>{ reason: "busy" }</c>
 /// while another copy is made.</description></item>
 /// <item><term><c>GET /__control/backup?at=</c></term><description>The newest copy in that folder — <c>{ latest }</c>, null when there is none.</description></item>
@@ -88,7 +89,7 @@ internal static partial class ControlPlane
             var partial = target + ".partial-" + Guid.NewGuid().ToString("n")[..8];
             try
             {
-                var (apps, records, shared) = await CopyAppsAsync(context, catalog, Path.Combine(partial, "adopted"), cancel).ConfigureAwait(false);
+                var (apps, records, shared, notCarried) = await CopyAppsAsync(context, catalog, Path.Combine(partial, "adopted"), cancel).ConfigureAwait(false);
                 foreach (var file in BackedUpFiles)
                     if (File.Exists(Path.Combine(root, file))) CopyFile(Path.Combine(root, file), Path.Combine(partial, file));
                 foreach (var folder in BackedUpFolders)
@@ -105,7 +106,7 @@ internal static partial class ControlPlane
                 }
 
                 var files = await HashTreeAsync(partial, cancel).ConfigureAwait(false);
-                var manifest = new BackupManifestFile(BackupFormat, RuntimeVersion, createdAt, apps, records, files.Sum(f => f.Size), files, shared);
+                var manifest = new BackupManifestFile(BackupFormat, RuntimeVersion, createdAt, apps, records, files.Sum(f => f.Size), files, shared, notCarried);
                 await File.WriteAllBytesAsync(Path.Combine(partial, BackupManifest), JsonSerializer.SerializeToUtf8Bytes(manifest, BackupJson.Default.BackupManifestFile), cancel).ConfigureAwait(false);
                 if (await CheckCopyAsync(partial, cancel).ConfigureAwait(false) is not { } verified) throw new IOException("The copy did not read back as written.");
                 Bohm.Runtime.FolderMove.Move(partial, target);
@@ -188,19 +189,25 @@ internal static partial class ControlPlane
 
     /// <summary>
     /// Every application as its export; how many records the open ones hold here (lists of records under their keys, and records kept
-    /// one by one); and how many are shared on a company server, whose records are there rather than in the copy.
+    /// one by one, and what a page keeps in its browser storage as mirrored into its folder); how many are shared on a company server,
+    /// whose records are there rather than in the copy; and the names of the applications whose page keeps things in the browser's
+    /// IndexedDB with no mirror of it yet (not opened since) — what they keep there is not in the copy, and the person is told which.
     /// </summary>
-    private static async Task<(int Apps, int Records, int Shared)> CopyAppsAsync(HttpContext context, AdoptionCatalog catalog, string into, CancellationToken cancel)
+    private static async Task<(int Apps, int Records, int Shared, List<string> NotCarried)> CopyAppsAsync(HttpContext context, AdoptionCatalog catalog, string into, CancellationToken cancel)
     {
         Directory.CreateDirectory(into);
         var openApps = context.RequestServices.GetRequiredService<OpenApps>();
         int apps = 0, records = 0, shared = 0;
+        var notCarried = new List<string>();
         foreach (var app in await catalog.ListAsync(cancel).ConfigureAwait(false))
         {
             if (app.Unsaved) continue;   // not kept yet: it goes on its own after a while, and does not travel
             var open = app.ArchivedAt is null ? await openApps.GetAsync(app.Id).ConfigureAwait(false) : null;
             await WhileNotFetchingAsync(open, () => catalog.ExportAsync(app.Id, Path.Combine(into, app.Id), open?.Storage, cancel), cancel).ConfigureAwait(false);
             apps++;
+            var browserStores = BrowserStoreRecords(Path.Combine(into, app.Id, BrowserStores.SnapshotFileName));
+            if (browserStores is null && await KeepsInIndexedDbAsync(catalog, app.Id, cancel).ConfigureAwait(false) is { } html)
+                notCarried.Add(app.Title ?? Sharing.AppSharing.TitleOf(html) ?? app.Id);
             if (open is null) continue;
             if (await open.Records.ShareAsync(cancel).ConfigureAwait(false) is not null)
             {
@@ -208,11 +215,41 @@ internal static partial class ControlPlane
                 continue;
             }
 
-            records += TableImport.Collections(open.Storage.GetItems()).Sum(c => c.Records);
+            records += TableImport.Collections(open.Storage.GetItems()).Sum(c => c.Records) + (browserStores ?? 0);
             if (open.Records.HasLedger) records += (await open.Records.LedgerAsync(cancel).ConfigureAwait(false)).List().Count;
         }
 
-        return (apps, records, shared);
+        return (apps, records, shared, notCarried);
+    }
+
+    // The page, when it keeps things in IndexedDB; null otherwise.
+    private static async Task<byte[]?> KeepsInIndexedDbAsync(AdoptionCatalog catalog, string id, CancellationToken cancel)
+    {
+        try
+        {
+            var html = await catalog.ReadHtmlAsync(id, cancel).ConfigureAwait(false);
+            return PageCompatibility.OtherStores(System.Text.Encoding.UTF8.GetString(html)).Contains(PageCompatibility.IndexedDb) ? html : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // How many records the mirror of a page's IndexedDB holds; null when there is none.
+    private static int? BrowserStoreRecords(string file)
+    {
+        if (!File.Exists(file)) return null;
+        try
+        {
+            using var mirror = JsonDocument.Parse(File.ReadAllBytes(file));
+            return mirror.RootElement.GetProperty("databases").EnumerateArray()
+                .SelectMany(d => d.GetProperty("stores").EnumerateArray()).Sum(s => s.GetProperty("records").GetArrayLength());
+        }
+        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return 0;
+        }
     }
 
     /// <summary>The tool servers' list without the values of their <c>env</c> and <c>headers</c> — the names stay, so the person sees what to fill in again.</summary>
@@ -355,7 +392,7 @@ internal static partial class ControlPlane
     }
 
     private static BackupSummary Summary(string folder, BackupManifestFile manifest) =>
-        new(folder, manifest.CreatedAt, manifest.Apps, manifest.Records, manifest.Bytes, manifest.Shared);
+        new(folder, manifest.CreatedAt, manifest.Apps, manifest.Records, manifest.Bytes, manifest.Shared, manifest.NotCarried ?? []);
 
     private static string RuntimeVersion { get; } =
         typeof(ControlPlane).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0.0.0";
@@ -368,9 +405,11 @@ internal static partial class ControlPlane
 
     // Records: what the copy holds — lists kept under storage keys and the records kept record by record. Shared: applications shared on
     // a company server, whose records are kept there and are not in the copy (they are the owner's again wherever it is restored).
-    internal sealed record BackupManifestFile(string Format, string Version, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, List<BackupFileEntry> Files, int Shared = 0);
+    // NotCarried: applications whose page keeps things in the browser's IndexedDB with no mirror of it in their folder yet.
+    internal sealed record BackupManifestFile(string Format, string Version, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, List<BackupFileEntry> Files, int Shared = 0,
+        List<string>? NotCarried = null);
 
-    internal sealed record BackupSummary(string Folder, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, int Shared);
+    internal sealed record BackupSummary(string Folder, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, int Shared, IReadOnlyList<string> NotCarried);
 
     internal sealed record LatestBackup(BackupSummary? Latest);
 }

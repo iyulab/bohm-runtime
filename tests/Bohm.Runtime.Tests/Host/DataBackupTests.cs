@@ -47,6 +47,36 @@ public sealed class DataBackupTests
         return (host, id);
     }
 
+    // What a page keeps in IndexedDB travels as its mirror, counted with the records; a page that keeps things there and has not
+    // mirrored them yet is named — the copy does not say it holds what it does not.
+    [Fact]
+    public async Task A_copy_counts_what_pages_keep_in_IndexedDB_and_names_each_application_whose_browser_storage_it_could_not_carry()
+    {
+        var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
+        await using var host = await RunningHost.StartAsync();
+        const string Page = "<!doctype html><title>{0}</title><script>indexedDB.open('lockers', 1);</script>";
+        var mirrored = await host.AdoptAsync(string.Format(System.Globalization.CultureInfo.InvariantCulture, Page, "Lockers"));
+        var unseen = await host.AdoptAsync(string.Format(System.Globalization.CultureInfo.InvariantCulture, Page, "Seats"));
+        using (var app = host.ClientForApp(mirrored))
+        using (var request = new HttpRequestMessage(HttpMethod.Post, "/__bohm/stores")
+        {
+            Content = new StringContent("""{"databases":[{"name":"lockers","version":1,"stores":[{"name":"rows","keyPath":"id","autoIncrement":false,"indexes":[],"records":[["a",{"id":"a"}],["b",{"id":"b"}],["c",{"id":"c"}]]}]}]}""", Encoding.UTF8, "application/json"),
+        })
+        {
+            request.Headers.Add("X-Bohm-Request", "1");
+            HttpAssert.Status(HttpStatusCode.NoContent, await app.SendAsync(request, Cancel));
+        }
+
+        using var made = await PostAsync(host, "/__control/backup", new { to = place });
+        HttpAssert.Status(HttpStatusCode.OK, made);
+        var summary = await JsonOf(made);
+        Assert.Equal(3, summary.GetProperty("records").GetInt32());
+        Assert.Equal(["Seats"], summary.GetProperty("notCarried").EnumerateArray().Select(n => n.GetString()));
+        var copy = summary.GetProperty("folder").GetString()!;
+        Assert.True(File.Exists(Path.Combine(copy, "adopted", mirrored, "browser-stores.json")));
+        Assert.False(File.Exists(Path.Combine(copy, "adopted", mirrored, "browser-stores.here")));
+    }
+
     [Fact]
     public async Task A_copy_comes_back_into_an_empty_data_root_with_records_revisions_and_choices_and_without_secrets()
     {
