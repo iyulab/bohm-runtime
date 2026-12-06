@@ -170,6 +170,45 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_person_is_never_in_conflict_with_their_own_earlier_change()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var id = await _desktop.AdoptAsync(LoansApp);
+        var page = await OpenAsync(id);
+        var other = await OpenAsync(id);
+        await AddAsync(page.MainFrame, "코스모스");
+        await ShowsAsync(other.Locator("#list"), "코스모스 · 나");
+
+        // One form, saved twice; then a record read while its own change was not yet sent, changed again once it was.
+        await page.EvaluateAsync("window.opened = bohmRecords.list('loans')[0]");
+        await page.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, window.opened, { title: '코스모스 1' }))");
+        await ShowsAsync(other.Locator("#list"), "코스모스 1 · 나");
+        await page.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, window.opened, { title: '코스모스 2' }))");
+        await ShowsAsync(other.Locator("#list"), "코스모스 2 · 나");
+        await page.Context.SetOfflineAsync(true);
+        await page.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, bohmRecords.list('loans')[0], { title: '코스모스 3' }))");
+        await page.EvaluateAsync("window.unsaved = bohmRecords.list('loans')[0]");
+        await page.Context.SetOfflineAsync(false);
+        await ShowsAsync(other.Locator("#list"), "코스모스 3 · 나");
+        await page.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, window.unsaved, { title: '코스모스 4' }))");
+        await ShowsAsync(other.Locator("#list"), "코스모스 4 · 나");
+        await Assertions.Expect(page.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
+
+        // Someone else's change in between still counts, after one's own: the card, and «use mine» writes over it.
+        await page.EvaluateAsync("window.opened = bohmRecords.list('loans')[0]");
+        await page.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, window.opened, { title: '코스모스 5' }))");
+        await ShowsAsync(other.Locator("#list"), "코스모스 5 · 나");
+        await other.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, bohmRecords.list('loans')[0], { title: '코스모스 (다른 사람)' }))");
+        await ShowsAsync(page.Locator("#list"), "코스모스 (다른 사람) · 나");
+        await page.EvaluateAsync("bohmRecords.put('loans', Object.assign({}, window.opened, { title: '코스모스 6' }))");
+        var card = page.Locator("[data-bohm-records-card] .card");
+        await Assertions.Expect(card.Locator(".theirs")).ToContainTextAsync("코스모스 5 → 코스모스 (다른 사람)", new() { Timeout = 15000 });
+        await card.GetByRole(AriaRole.Button, new() { Name = "내 것으로 바꾸기" }).ClickAsync();
+        await ShowsAsync(other.Locator("#list"), "코스모스 6 · 나");
+        await Assertions.Expect(page.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
+    }
+
+    [Fact]
     public async Task A_colleague_opens_the_link_and_both_people_see_what_the_other_adds()
     {
         Assert.SkipWhen(_browser is null, NoBrowser);

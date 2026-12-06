@@ -55,6 +55,7 @@
   var listeners = new Map();         // collection -> Set(fn)
   var dirty = new Set();
   var notifyScheduled = false;
+  var own = new Map();               // key + rev -> the rev a change of this page's was made from, for the versions it made
   var versions = new Map();          // key + rev -> value of a version this page held before a newer one came (a few hundred)
   var was = new Map();               // operation number -> the record's value it was made from (what the person changed)
 
@@ -158,12 +159,25 @@
   // rev: the version the change was made from, when the page says so (a record put back with the _rev it was read with).
   // Without it the change is taken as made from what this page last heard. The value it changed from is only known when
   // that version is the one this page holds.
+  // The version this page made from version rev of the record at key k, or null.
+  function ownFrom(k, rev) {
+    var found = null;
+    own.forEach(function (from, at) {
+      var cut = at.lastIndexOf("\u0000");
+      if (from === rev && at.slice(0, cut) === k) found = Number(at.slice(cut + 1));
+    });
+    return found;
+  }
+
   function write(c, id, v, rev) {
     var k = key(c, id);
     var s = server.get(k);
     var before = local.get(k);
     var heard = before ? before.base : (s ? s.rev : 0);
     var base = typeof rev === "number" && rev >= 0 && rev <= heard ? rev : heard;
+    // Versions this page made itself since then are no one else's change: a form saved twice, or one read while its first
+    // save was on its way, is not in conflict with itself.
+    for (var next = ownFrom(k, base); next !== null && next <= heard; next = ownFrom(k, base)) base = next;
     var op = { n: ++n, c: c, id: id, base: base, v: v };
     was.set(op.n, before && base === before.base ? before.was : (s && base === s.rev ? copy(s.v) : (versions.get(k + "\u0000" + base) || null)));
     local.set(k, { c: c, id: id, v: v, base: op.base, n: op.n, at: new Date().toISOString(), was: was.get(op.n) });
@@ -199,7 +213,13 @@
 
   function settle(result) {
     var touched = new Set();
-    (result.applied || []).forEach(function (s) { take(s); touched.add(s.c); });
+    var made = new Map();   // key -> the versions this answer made, in order (each from one of this page's changes)
+    (result.applied || []).forEach(function (s) {
+      take(s); touched.add(s.c);
+      var k = key(s.c, s.id);
+      if (!made.has(k)) made.set(k, []);
+      made.get(k).push(s.rev);
+    });
     var conflictsByN = new Map();
     (result.conflicts || []).forEach(function (x) { conflictsByN.set(x.n, x); });
     unacked = unacked.filter(function (op) {
@@ -208,6 +228,8 @@
       var p = local.get(k);
       if (p && p.n === op.n) local.delete(k);
       var conflict = conflictsByN.get(op.n);
+      var mine = !conflict && made.get(k);
+      if (mine && mine.length) { own.set(k + "\u0000" + mine.shift(), op.base); if (own.size > 500) own.delete(own.keys().next().value); }
       if (conflict) {
         if (conflict.current) take(conflict.current);
         var detail = { collection: op.c, id: op.id, current: conflict.current ? view(conflict.current, null) : null, yours: copy(op.v), was: copy(was.get(op.n)),
