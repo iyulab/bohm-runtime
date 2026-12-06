@@ -74,4 +74,19 @@ public sealed class RecordListsTests
         Assert.True(RecordLists.KeepsInStorage("<script>caches.open('v1')</script>"));
         Assert.False(RecordLists.KeepsInStorage("<p>1 + 1</p>"));
     }
+
+    [Fact]
+    public void Without_takes_a_whole_list_key_away_and_a_held_list_out_of_its_object()
+    {
+        var items = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["loans"] = """[{"title":"A"},{"title":"B"}]""",
+            ["state"] = """{"theme":"dark","rows":[{"name":"x"}]}""",
+            ["only"] = """{"rows":[{"name":"y"}]}""",
+            ["theme"] = "dark",
+        };
+        var left = RecordLists.Without(items, RecordLists.Find(items));
+        Assert.Equal(["state", "theme"], left.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal("""{"theme":"dark"}""", left["state"]);
+    }
 }

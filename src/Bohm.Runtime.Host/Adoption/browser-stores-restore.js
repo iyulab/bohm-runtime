@@ -52,13 +52,17 @@
     });
   }
 
-  function done() {
-    return fetch("/__bohm/stores/restored", { method: "POST", credentials: "same-origin", headers: { "X-Bohm-Request": "1" } });
+  // Filled or not, the application loads next: one that could not be filled is not kept from running, and the runtime keeps the
+  // copy aside and tells the person.
+  function done(failure) {
+    return fetch("/__bohm/stores/restored", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-Bohm-Request": "1" },
+      body: JSON.stringify(failure ? { failed: String(failure && failure.message || failure).slice(0, 300) } : {})
+    });
   }
 
   snapshot.databases.reduce(function (p, db) { return p.then(function () { return fill(db); }); }, Promise.resolve())
-    .then(done)
-    .then(function () { location.reload(); }, function (e) {
-      document.body.textContent = "The data this application kept in the browser could not be put back: " + (e && e.message || e);
-    });
+    .then(function () { return done(null); }, function (e) { return done(e || "failed"); })
+    .then(function () { location.reload(); }, function () { location.reload(); });
 })();

@@ -172,13 +172,16 @@
         }).catch(function () { /* the next change tries again */ });
       }, function () { /* not readable: nothing mirrored */ });
     };
-    var soon = function () { if (!mirrorTimer) mirrorTimer = setTimeout(mirror, 1500); };
+    var soon = function () { if (!mirrorTimer) mirrorTimer = setTimeout(mirror, 500); };
     ["put", "add", "delete", "clear"].forEach(function (m) {
       var original = IDBObjectStore.prototype[m];
       IDBObjectStore.prototype[m] = function () { soon(); return original.apply(this, arguments); };
     });
     window.addEventListener("load", function () { setTimeout(mirror, 3000); });
-    window.addEventListener("pagehide", function () { if (mirrorTimer) { clearTimeout(mirrorTimer); mirror(); } });
+    // Hidden (another tab, the window put away) the page still runs, so a pending mirror finishes; pagehide may not finish one.
+    var flush = function () { if (mirrorTimer) { clearTimeout(mirrorTimer); mirror(); } };
+    document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") flush(); });
+    window.addEventListener("pagehide", flush);
   }
 
   // AI provider calls. An application that asks for a provider's API key with prompt() gets a

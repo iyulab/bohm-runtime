@@ -115,6 +115,8 @@ internal static class PreviewServing
 
         var channel = context.RequestServices.GetRequiredService<StorageChannel>();
         var items = app is null ? AppPreviews.Written(preview) : app.Storage.GetItems();
+        // A version that keeps records one by one sees the lists as the records the runtime carries — not again under their keys.
+        if (app is not null && AdoptedAppServing.UsesRecords(preview.Html)) items = Bohm.Runtime.Sharing.RecordLists.Without(items, Bohm.Runtime.Sharing.RecordLists.Find(items));
         // One that pages can be sent to gets a session, as an application's page does — what lets its own page, and no
         // other, call a model once a page has arrived, and write to the store kept with it.
         var page = preview.Pages is null ? new ChannelPage("preview", channel.Script("preview", items)) : channel.Open(context, preview.Scope, items);

@@ -604,9 +604,12 @@ public sealed partial class AppSharingTests
         using (await desktop.PostStorageAsync(again, page,
             """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"title\":\"노트북\"},{\"title\":\"모니터\"},{\"title\":\"키보드\"}]"}]}""")) { }
         await ReviseAsync(again, RecordsApp);
+        // The version that keeps records is not given the list it was carried from — its own code cannot carry it again.
+        Assert.DoesNotContain("loans", (await desktop.LoadAsync(again)).Items, StringComparison.Ordinal);
         using (var restored = await desktop.ControlClient().PostAsync($"/__control/apps/{again}/revisions/1/restore", null, Cancel))
             Assert.Equal(HttpStatusCode.Created, restored.StatusCode);
         page = await desktop.LoadAsync(again);
+        Assert.Contains("loans", page.Items, StringComparison.Ordinal);   // the earlier version finds its list where it left it
         using (await desktop.PostStorageAsync(again, page,
             """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"title\":\"노트북\"},{\"title\":\"모니터\"},{\"title\":\"키보드\"},{\"title\":\"마우스\"}]"}]}""")) { }
         await ReviseAsync(again, RecordsApp);

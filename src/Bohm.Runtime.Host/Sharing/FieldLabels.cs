@@ -26,7 +26,7 @@ internal sealed partial class FieldLabels(IReadOnlyList<RememberedKind> kinds, s
         {
             if (control is IHtmlInputElement { Type: "hidden" or "submit" or "button" or "reset" }) continue;
             var names = new[] { control.Id, control.GetAttribute("name"), control.GetAttribute("data-field"), control.GetAttribute("data-key") };
-            if (!names.Any(n => n is not null && Bare(Plain(n)) == wanted)) continue;
+            if (!names.Any(n => n is not null && (Plain(n) == wanted || Bare(Plain(n)) == wanted))) continue;
             if (LabelOf(control) is { } label) return label;
         }
 

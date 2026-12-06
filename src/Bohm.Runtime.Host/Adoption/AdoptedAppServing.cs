@@ -234,8 +234,10 @@ internal static class AdoptedAppServing
             return;
         }
 
-        var page = channel.Open(context, appId, app.Storage.GetItems());
-        var records = UsesRecords(html) ? await RecordsScriptAsync(context, app, page.Tab).ConfigureAwait(false) : null;
+        var usesRecords = UsesRecords(html);
+        var items = usesRecords ? await Sharing.RecordMigration.PageItemsAsync(app.Records, app.Storage.GetItems(), context.RequestAborted).ConfigureAwait(false) : app.Storage.GetItems();
+        var page = channel.Open(context, appId, items);
+        var records = usesRecords ? await RecordsScriptAsync(context, app, page.Tab).ConfigureAwait(false) : null;
         var (body, charset) = Inject(context, html, page, app, appId, records);
 
         // The document carries a snapshot of the data inline; a cached copy would be a stale one.

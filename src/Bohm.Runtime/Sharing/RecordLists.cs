@@ -163,6 +163,39 @@ public static class RecordLists
     }
 
     /// <summary>The records of <paramref name="lists"/> whose fingerprint is not in <paramref name="carried"/>, list by list.</summary>
+    /// <summary>
+    /// <paramref name="items"/> without <paramref name="lists"/>: a list kept whole under its key takes the key away, one held in a
+    /// property takes the property away (and the key, when nothing else is left there).
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> Without(IReadOnlyDictionary<string, string> items, IReadOnlyList<RecordList> lists)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(lists);
+        if (lists.Count == 0) return items;
+        var left = new Dictionary<string, string>(items, StringComparer.Ordinal);
+        foreach (var group in lists.GroupBy(l => l.Key, StringComparer.Ordinal))
+        {
+            if (!left.TryGetValue(group.Key, out var value)) continue;
+            if (group.Any(l => l.Property is null) || JsonNode.Parse(value) is not JsonObject holder)
+            {
+                left.Remove(group.Key);
+                continue;
+            }
+
+            foreach (var list in group)
+            {
+                var path = list.Property!.Split('.');
+                var parent = path[..^1].Aggregate((JsonNode?)holder, (node, step) => node?[step]) as JsonObject;
+                parent?.Remove(path[^1]);
+            }
+
+            if (holder.Count == 0) left.Remove(group.Key);
+            else left[group.Key] = holder.ToJsonString();
+        }
+
+        return left;
+    }
+
     public static IReadOnlyList<RecordList> NotCarried(IReadOnlyList<RecordList> lists, IReadOnlySet<string> carried) =>
         [.. lists.Select(l => l with { Records = [.. l.Records.Where(r => !carried.Contains(Fingerprint(l.Collection, r)))] })
             .Where(l => l.Records.Count > 0)];

@@ -40,6 +40,19 @@ internal static class RecordMigration
         return RecordLists.NotCarried(lists, await CarriedAsync(records, ledger, lists, cancel).ConfigureAwait(false));
     }
 
+    /// <summary>
+    /// The storage a page of a version that keeps records one by one is given: without the lists carried into its records. Its own
+    /// code then cannot carry them again — copying the earlier list on each start brought every item in once more each time
+    /// (whatever the change was asked to do, the runtime carries them). The keys stay in storage for the earlier version.
+    /// </summary>
+    public static async Task<IReadOnlyDictionary<string, string>> PageItemsAsync(AppRecords records, IReadOnlyDictionary<string, string> items, CancellationToken cancel)
+    {
+        var lists = RecordLists.Find(items);
+        if (lists.Count == 0 || !records.HasLedger) return items;
+        var carried = await CarriedAsync(records, await records.LedgerAsync(cancel).ConfigureAwait(false), lists, cancel).ConfigureAwait(false);
+        return RecordLists.Without(items, [.. lists.Where(l => l.Records.Any(r => carried.Contains(RecordLists.Fingerprint(l.Collection, r))))]);
+    }
+
     private static async Task<HashSet<string>> CarriedAsync(AppRecords records, RecordLedger ledger, IReadOnlyList<RecordList> lists, CancellationToken cancel)
     {
         if (await records.CarriedAsync(cancel).ConfigureAwait(false) is { } noted) return noted;

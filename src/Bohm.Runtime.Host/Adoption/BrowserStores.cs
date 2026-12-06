@@ -22,6 +22,9 @@ internal static class BrowserStores
     public const string RestoredPath = "/__bohm/stores/restored";
     public const string SnapshotFileName = "browser-stores.json";
 
+    /// <summary>A copy that could not be put back into this computer's browser storage, kept aside in the folder (copies carry it).</summary>
+    public const string NotRestoredFileName = "browser-stores.not-restored.json";
+
     /// <summary>The largest mirror taken; a larger one is refused and the earlier one stays.</summary>
     public const long MaxBytes = 64L * 1024 * 1024;
 
@@ -54,6 +57,26 @@ internal static class BrowserStores
         var here = System.IO.Path.Combine(folder, AdoptionCatalog.BrowserStoresHereFileName);
         if (request.Path == RestoredPath)
         {
+            // Could not be put back: the copy is kept aside — the page's own mirror will not replace it — and the person is told.
+            string? failed = null;
+            try
+            {
+                using var said = await System.Text.Json.JsonDocument.ParseAsync(request.Body, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+                if (said.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object && said.RootElement.TryGetProperty("failed", out var why))
+                    failed = why.ValueKind == System.Text.Json.JsonValueKind.String ? why.GetString() : "failed";
+            }
+            catch (System.Text.Json.JsonException)
+            {
+            }
+
+            var snapshot = System.IO.Path.Combine(folder, SnapshotFileName);
+            if (failed is not null && File.Exists(snapshot))
+            {
+                File.Move(snapshot, System.IO.Path.Combine(folder, NotRestoredFileName), overwrite: true);
+                (await context.RequestServices.GetRequiredService<OpenApps>().GetAsync(appId).ConfigureAwait(false))
+                    .AddLoadError("What this application kept in the browser on the other computer could not be put back here: " + failed);
+            }
+
             await LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(here, "{}"u8.ToArray(), context.RequestAborted).ConfigureAwait(false);
             response.StatusCode = StatusCodes.Status204NoContent;
             return;
@@ -104,7 +127,8 @@ internal static class BrowserStores
     public static async Task ServeRestorePageAsync(HttpContext context, AdoptionCatalog catalog, string appId)
     {
         var snapshot = await File.ReadAllTextAsync(System.IO.Path.Combine(Folder(catalog, appId), SnapshotFileName), context.RequestAborted).ConfigureAwait(false);
-        var script = RestoreScript.Value.Replace("__BOHM_SNAPSHOT__", snapshot.Replace("</", "<\\/", StringComparison.Ordinal), StringComparison.Ordinal);
+        // Inside a script element: no «<» of the records may end it or open a comment there.
+        var script = RestoreScript.Value.Replace("__BOHM_SNAPSHOT__", snapshot.Replace("<", "\\u003c", StringComparison.Ordinal), StringComparison.Ordinal);
         var page = Encoding.UTF8.GetBytes("<!doctype html><meta charset=\"utf-8\"><title></title><script>" + script + "</script>");
         context.Response.Headers.CacheControl = "no-store";
         context.Response.ContentType = "text/html; charset=utf-8";
