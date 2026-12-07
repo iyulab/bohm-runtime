@@ -257,7 +257,13 @@ var started = await RuntimeHost.StartAsync(new RuntimeHostOptions
             .AddConsole(console => console.LogToStandardErrorThreshold = LogLevel.Trace);
         // A normal stop when the parent ends, so storage is closed cleanly. A process that took the parent's id
         // after the parent ended does not count as the parent.
-        if (parentPid is { } watched) builder.Services.AddParentProcessWatch(watched);
+        if (parentPid is { } watched)
+        {
+            builder.Services.AddParentProcessWatch(watched);
+            // Nobody is left to read an answer once the parent has ended, so requests under way do not hold the stop for the
+            // default half minute — one waiting on something that never returns would keep the process that long.
+            builder.Services.Configure<HostOptions>(host => host.ShutdownTimeout = TimeSpan.FromSeconds(3));
+        }
     });
 await using var app = started.App;
 

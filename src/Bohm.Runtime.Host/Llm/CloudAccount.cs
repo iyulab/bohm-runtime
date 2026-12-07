@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Authway.Native;
 using Bohm.Runtime.Credentials;
+using Bohm.Runtime.Host.Credentials;
 using IronHive.Extensions.AI;
 using IronHive.Providers.Anthropic;
 using Microsoft.Extensions.AI;
@@ -59,7 +60,7 @@ internal sealed class CloudAccount(RuntimeHostOptions options, ICredentialVault 
     public bool Configured => Endpoint is not null;
 
     /// <summary>Whether someone is signed in on this computer — told from the kept session, without asking anyone.</summary>
-    public bool SignedIn => vault.Read(VaultName) is { Length: > 0 };
+    public bool SignedIn => vault.Holds(VaultName);
 
     /// <summary>The host requests go to — what they are counted as sent to.</summary>
     public string? Host => Endpoint?.Authority;

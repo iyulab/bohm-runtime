@@ -12,23 +12,23 @@ namespace Bohm.Runtime.Host.Credentials;
 /// </summary>
 /// <remarks>
 /// The keychain answers the program that made an item without asking; a differently signed program is asked about,
-/// so the installed app keeps its keys across updates only while it is signed as the same developer.
+/// so the installed app keeps its keys across updates only while it is signed as the same developer. While it asks, the
+/// call into it does not return: see <see cref="AskingVault"/>.
 /// </remarks>
 [SupportedOSPlatform("macos")]
-internal sealed class KeychainCredentialVault(string service = "Bohm") : ICredentialVault
+internal sealed class KeychainCredentialVault(string service = "Bohm") : AskingVault(new Items(service), Patience)
 {
-    private readonly TauriKit.Credentials.Credentials _entries = new(service, BuildKind.Release);
+    // Reading an item takes milliseconds; longer, and the keychain has put its question on the screen.
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(5);
 
-    /// <inheritdoc />
-    public string? Read(string name) => _entries.Get(name);
-
-    /// <inheritdoc />
-    public void Write(string name, string secret)
+    private sealed class Items(string service) : ICredentialVault
     {
-        ArgumentNullException.ThrowIfNull(secret);
-        _entries.Set(name, secret);
-    }
+        private readonly TauriKit.Credentials.Credentials _items = new(service, BuildKind.Release);
 
-    /// <inheritdoc />
-    public void Delete(string name) => _entries.Delete(name);
+        public string? Read(string name) => _items.Get(name);
+
+        public void Write(string name, string secret) => _items.Set(name, secret);
+
+        public void Delete(string name) => _items.Delete(name);
+    }
 }

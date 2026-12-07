@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Bohm.Runtime.Credentials;
+using Bohm.Runtime.Host.Credentials;
 using DesktopHost.Files;
 using IronHive.Abstractions.Models;
 using IronHive.Extensions.AI;
@@ -143,10 +144,10 @@ internal sealed partial class AnswerModel : IDisposable
     public string? Key => _vault.Read(KeyVaultName) is { Length: > 0 } key ? key : null;
 
     /// <summary>Whether a key for the server in use is connected.</summary>
-    public bool KeyConnected => Key is not null;
+    public bool KeyConnected => _vault.Holds(KeyVaultName);
 
     /// <summary>Whether a key for <paramref name="server"/> is connected.</summary>
-    public bool KeyConnectedFor(string? server) => !string.IsNullOrEmpty(_vault.Read(KeyVaultOf(server)));
+    public bool KeyConnectedFor(string? server) => _vault.Holds(KeyVaultOf(server));
 
     /// <summary>The host requests go to — what they are counted as sent to.</summary>
     public string? Host => Current?.Endpoint.Authority;
@@ -165,7 +166,7 @@ internal sealed partial class AnswerModel : IDisposable
             ? _policy
             : _catalog.All.Where(p => p is { Origin: ProviderOrigin.Person, Api: ProviderApi.OpenAIChat });
         return candidates
-            .SelectMany(p => p.Models.Select(m => new AnswerChoice(p.Id, p.Name, m, p.BaseUrl, !string.IsNullOrEmpty(_vault.Read(p.VaultName)))))
+            .SelectMany(p => p.Models.Select(m => new AnswerChoice(p.Id, p.Name, m, p.BaseUrl, _vault.Holds(p.VaultName))))
             .ToList();
     }
 
@@ -266,13 +267,15 @@ internal sealed partial class AnswerModel : IDisposable
         {
             // Kept whatever the policy: what the person had is carried over, not added — out of the lists while only listed servers are allowed.
             _catalog.KeepAsync(PersonDeclaration(legacy), CancellationToken.None).GetAwaiter().GetResult();
-            WriteSelection(PersonServerId, legacy.Model);
             var moved = ProviderDeclaration.VaultNameOf(PersonServerId);
             if (_vault.Read(VaultName) is { Length: > 0 } key)
             {
                 if (string.IsNullOrEmpty(_vault.Read(moved))) _vault.Write(moved, key);
                 _vault.Delete(VaultName);
             }
+
+            // Last: a key the store did not hand over now is moved by the next start, which comes here only while nothing is chosen.
+            WriteSelection(PersonServerId, legacy.Model);
         }
 
         File.Delete(path);

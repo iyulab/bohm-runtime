@@ -299,6 +299,18 @@ public static class RuntimeHost
         // The control surface never answers an error with nothing: a route's bare status becomes an RFC 9457 problem
         // with a reason and a next step (ControlProblems). Applications' own pages are left as they are.
         app.UseWhen(c => c.Request.Path.StartsWithSegments(ControlPlane.PathPrefix), control => control.UseStatusCodePages());
+        // Whatever was asked for, a key this computer did not hand over is the person's to settle: said as such, not as a failure inside.
+        app.Use(async (context, next) =>
+        {
+            try
+            {
+                await next(context).ConfigureAwait(false);
+            }
+            catch (VaultUnavailableException e) when (!context.Response.HasStarted)
+            {
+                await ControlProblems.RefuseAsync(context, StatusCodes.Status503ServiceUnavailable, e.Reason, e.Message).ConfigureAwait(false);
+            }
+        });
         if (options.ControlSecret is not null)
         {
             app.MapHealthChecks(ControlPlane.PathPrefix + "/health").RequireHost("127.0.0.1", "localhost").RequireCaller(ShellCaller);

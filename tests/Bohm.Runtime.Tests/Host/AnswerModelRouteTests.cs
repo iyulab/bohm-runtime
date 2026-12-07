@@ -76,6 +76,27 @@ public sealed class AnswerModelRouteTests
         Assert.True(again.GetProperty("choices").EnumerateArray().All(c => c.GetProperty("keyConnected").GetBoolean()));
     }
 
+    private sealed class NotHandedOver : Bohm.Runtime.Credentials.ICredentialVault
+    {
+        public string? Read(string name) => name == "llm/ollama" ? throw Bohm.Runtime.Host.Credentials.VaultUnavailableException.Asking() : null;
+        public void Write(string name, string secret) { }
+        public void Delete(string name) { }
+    }
+
+    [Fact]
+    public async Task While_this_computer_asks_about_the_key_a_question_is_told_so_and_the_lists_still_answer()
+    {
+        await using var host = await RunningHost.StartAsync(configure: o => o with { Vault = new NotHandedOver() });
+        await DeclareAsync(host, Mine);
+        using (var chosen = await ChooseAsync(host, "ollama", "qwen")) HttpAssert.Status(HttpStatusCode.OK, chosen);
+        Assert.True((await GetAsync(host)).GetProperty("keyConnected").GetBoolean());
+
+        using var asked = await host.ControlClient().PostAsync("/__control/agent/turns",
+            new StringContent("""{"messages":[{"role":"user","text":"hello"}]}""", Encoding.UTF8, "application/json"));
+        HttpAssert.Status(HttpStatusCode.ServiceUnavailable, asked);
+        Assert.Equal("vault-asking", JsonDocument.Parse(await asked.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+    }
+
     [Fact]
     public async Task Choosing_none_leaves_the_providers_declaration_where_it_is()
     {

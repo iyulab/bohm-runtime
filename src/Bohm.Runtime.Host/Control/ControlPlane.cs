@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Bohm.Runtime.Adoption;
 using Bohm.Runtime.Credentials;
+using Bohm.Runtime.Host.Credentials;
 using Bohm.Runtime.Host.Adoption;
 using Bohm.Runtime.Host.Llm;
 using Bohm.Runtime.Pages;
@@ -2463,7 +2464,7 @@ internal static partial class ControlPlane
     {
         // A provider that takes no key, or takes one only when it is connected, is usable as it stands; one that needs a key is, once it is connected.
         var keyRequired = provider.Auth.TakesKey;
-        var keyConnected = keyRequired && !string.IsNullOrEmpty(services.GetRequiredService<ICredentialVault>().Read(provider.VaultName));
+        var keyConnected = keyRequired && services.GetRequiredService<ICredentialVault>().Holds(provider.VaultName);
         var connected = !provider.Auth.KeyRequired || keyConnected;
         // What answers an application's request for a built-in provider with no key — a provider the application cannot name has no such request.
         var answeredBy = connected || LlmProviders.ById(provider.Id) is not { } known || !ChatBridges.AnswersChat(known) ? null

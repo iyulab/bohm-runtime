@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Bohm.Runtime.Credentials;
+using Bohm.Runtime.Host.Credentials;
 using Bohm.Runtime.Host.Llm;
 using DesktopHost.Files;
 using Microsoft.Extensions.AI;
@@ -72,7 +73,7 @@ internal abstract class ProviderChoice(RuntimeHostOptions options, ICredentialVa
     {
         { Provider: LocalName } => local.Configured ? null : new("localModel", null),
         { Provider: CloudAccount.ProviderId } => !account.SignedIn ? new("account", CloudAccount.ProviderId) : null,
-        { } chosen => catalog.ById(chosen.Provider) is { } provider && (!provider.Auth.KeyRequired || !string.IsNullOrEmpty(vault.Read(provider.VaultName))) ? null : new("key", chosen.Provider),
+        { } chosen => catalog.ById(chosen.Provider) is { } provider && (!provider.Auth.KeyRequired || vault.Holds(provider.VaultName)) ? null : new("key", chosen.Provider),
         null => company.Configured || local.Configured ? null : new("localModel", null),
     };
 

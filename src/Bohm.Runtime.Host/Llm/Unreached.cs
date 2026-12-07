@@ -35,6 +35,8 @@ internal static class Unreached
     /// </summary>
     public const string NoNetwork = "no-network";
 
+    // Not a road but a key this computer did not hand over (Credentials.VaultUnavailableException) is told in the same place, by its own reason.
+
     /// <summary>
     /// Whether the failure is the road to the server failing — nothing it said: the connection, the name, the secure handshake or
     /// the time — whatever layer raised it and however many times that layer wrapped it (a retry that gave up raises an
@@ -87,6 +89,7 @@ internal static class Unreached
     private static string? Read(Exception failure)
     {
         var chain = Chain(failure).ToList();
+        if (chain.OfType<Credentials.VaultUnavailableException>().FirstOrDefault() is { } vault) return vault.Reason;
         if (chain.Any(e => e is AuthenticationException or HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError }))
             return SecureConnection;
         if (chain.Any(e => e is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError }))
