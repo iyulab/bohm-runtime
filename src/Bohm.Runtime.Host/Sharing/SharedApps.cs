@@ -102,6 +102,16 @@ internal sealed class SharedApps(string dataRoot, TimeProvider time) : IAsyncDis
         }
     }
 
+    /// <summary>The applications shared here now — those sharing has not ended for — the latest first.</summary>
+    public async Task<IReadOnlyList<SharedApp>> ListAsync(CancellationToken cancel)
+    {
+        if (!Directory.Exists(_folder)) return [];
+        var apps = new List<SharedApp>();
+        foreach (var folder in Directory.EnumerateDirectories(_folder))
+            if (await GetAsync(Path.GetFileName(folder), cancel).ConfigureAwait(false) is { EndedAt: null } app) apps.Add(app);
+        return [.. apps.OrderByDescending(a => a.SharedAt)];
+    }
+
     public Task<byte[]> HtmlAsync(string slug, CancellationToken cancel) => File.ReadAllBytesAsync(HtmlPath(slug), cancel);
 
     /// <summary>The one open ledger of <paramref name="slug"/>'s records.</summary>

@@ -331,7 +331,7 @@ internal static class AppSharing
 
     /// <summary>
     /// What goes with the application: each collection, how many records, the fields they have (in first-seen order) and, beside them,
-    /// the person's name for each (<see cref="FieldLabels"/> — the field's own name where none is found).
+    /// the person's name for each (<see cref="FieldLabels"/> — the field's own name where none is found, and nothing for one only the application uses).
     /// </summary>
     private static JsonArray Collections(IReadOnlyList<(string Name, int Count, IEnumerable<string> Fields)> collections, FieldLabels labels) =>
         new([.. collections.Select(c =>
@@ -341,7 +341,7 @@ internal static class AppSharing
             {
                 ["name"] = c.Name, ["count"] = c.Count,
                 ["fields"] = new JsonArray([.. fields.Select(f => (JsonNode)f)]),
-                ["labels"] = new JsonArray([.. fields.Select(f => (JsonNode)(labels.Of(c.Name, f) ?? f))]),
+                ["labels"] = new JsonArray([.. fields.Select(f => labels.Of(c.Name, f) ?? (FieldLabels.IsBookkeeping(f) ? null : f)).OfType<string>().Select(l => (JsonNode)l)]),
             };
         })]);
 

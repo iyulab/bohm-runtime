@@ -39,7 +39,7 @@ public sealed partial class AppSharingTests
     private static HttpClient NetworkClient(RunningHost server) =>
         new(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false }) { BaseAddress = new Uri($"http://127.0.0.1:{server.NetworkPort}/") };
 
-    private static async Task ConnectAsync(RunningHost server, RunningHost desktop, string name)
+    private static async Task<JsonElement> AdminAsync(RunningHost server)
     {
         var company = server.Services.GetRequiredService<CompanyServer>();
         using var network = NetworkClient(server);
@@ -50,8 +50,12 @@ public sealed partial class AppSharingTests
         using var admin = new HttpRequestMessage(HttpMethod.Get, "/__share/v1/admin");
         admin.Headers.Add("Cookie", cookie);
         using var view = await network.SendAsync(admin, Cancel);
-        var code = JsonDocument.Parse(await view.Content.ReadAsStringAsync(Cancel)).RootElement.GetProperty("code").GetString();
+        return JsonDocument.Parse(await view.Content.ReadAsStringAsync(Cancel)).RootElement;
+    }
 
+    private static async Task ConnectAsync(RunningHost server, RunningHost desktop, string name)
+    {
+        var code = (await AdminAsync(server)).GetProperty("code").GetString();
         using var control = desktop.ControlClient();
         using var connected = await control.PostAsync("/__control/sharing/server",
             new StringContent(JsonSerializer.Serialize(new { connection = $"{code} http://127.0.0.1:{server.NetworkPort}", name }), Encoding.UTF8, "application/json"), Cancel);
@@ -272,8 +276,11 @@ public sealed partial class AppSharingTests
 
         // The person adds a record; then the owner ends sharing.
         Assert.Equal(HttpStatusCode.OK, (await AsColleagueAsync(HttpMethod.Post, $"/__share/v1/apps/{slug}/records", Write("p1", 1, "r1", 0, "총, 균, 쇠", "한현우"))).Status);
+        var listed = Assert.Single((await AdminAsync(server)).GetProperty("apps").EnumerateArray());
+        Assert.Equal(("박지민", 1), (listed.GetProperty("ownerName").GetString(), listed.GetProperty("invited").GetInt32()));
         var (status, ended) = await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{appId}/sharing/end");
         Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Empty((await AdminAsync(server)).GetProperty("apps").EnumerateArray());
         Assert.Equal(2, (int)ended["took"]!);
         Assert.NotEqual("shared", (string?)ended["state"]);
 
@@ -435,11 +442,11 @@ public sealed partial class AppSharingTests
             """);
         var page = await desktop.LoadAsync(appId);
         using (await desktop.PostStorageAsync(appId, page,
-            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"book\":\"어린 왕자\",\"person\":\"김\",\"day\":\"12-01\",\"code\":\"A1\"}]"}]}""")) { }
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[{\"book\":\"어린 왕자\",\"person\":\"김\",\"day\":\"12-01\",\"code\":\"A1\",\"id\":7,\"createdAt\":\"2026-12-01\"}]"}]}""")) { }
 
         var view = (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{appId}/sharing")).Body;
         var collection = view["collections"]![0]!;
-        Assert.Equal(["book", "person", "day", "code"], ((JsonArray)collection["fields"]!).Select(f => (string?)f));
+        Assert.Equal(["book", "person", "day", "code", "id", "createdAt"], ((JsonArray)collection["fields"]!).Select(f => (string?)f));
         Assert.Equal(["책 제목", "빌린 사람", "빌린 날", "code"], ((JsonArray)collection["labels"]!).Select(f => (string?)f));
 
         // No label on the control: the header of the column its script draws it in.

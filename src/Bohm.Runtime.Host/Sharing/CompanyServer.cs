@@ -108,7 +108,8 @@ internal sealed partial class CompanyServer : IDisposable, IAsyncDisposable
                 var code = await _state.CurrentCodeAsync(renew: changes, cancel).ConfigureAwait(false);
                 var devices = await _state.DevicesAsync(cancel).ConfigureAwait(false);
                 await response.WriteAsJsonAsync(new AdminView(_options.Name, Version, _options.Https, code.Code, code.ExpiresAt,
-                    devices.Select(d => new AdminDevice(d.PersonName, d.ConnectedAt)).ToList()), SharingJson.Default.AdminView, cancellationToken: cancel).ConfigureAwait(false);
+                    devices.Select(d => new AdminDevice(d.PersonName, d.ConnectedAt)).ToList(),
+                    [.. (await Apps.ListAsync(cancel).ConfigureAwait(false)).Select(a => new AdminApp(a.Title, a.OwnerName, a.SharedAt, a.Invites.Count(i => i.RevokedAt is null)))]), SharingJson.Default.AdminView, cancellationToken: cancel).ConfigureAwait(false);
                 break;
             case ("POST", "/__share/v1/pair"):
                 await PairAsync(context, cancel).ConfigureAwait(false);
@@ -269,7 +270,10 @@ internal sealed partial class CompanyServer : IDisposable, IAsyncDisposable
 
     internal sealed record AdminDevice(string PersonName, DateTimeOffset ConnectedAt);
 
-    internal sealed record AdminView(string? ServerName, string Version, bool Https, string Code, DateTimeOffset CodeExpiresAt, List<AdminDevice> People);
+    internal sealed record AdminView(string? ServerName, string Version, bool Https, string Code, DateTimeOffset CodeExpiresAt, List<AdminDevice> People, List<AdminApp> Apps);
+
+    /// <summary>An application shared here, as the administrator sees it: its name, who shared it and how many are invited — not what is in it.</summary>
+    internal sealed record AdminApp(string Title, string OwnerName, DateTimeOffset SharedAt, int Invited);
 
     internal sealed record PairRequest(string? Code, string? Name);
 

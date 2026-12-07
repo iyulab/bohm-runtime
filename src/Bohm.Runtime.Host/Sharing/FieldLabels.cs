@@ -54,6 +54,10 @@ internal sealed partial class FieldLabels(IReadOnlyList<RememberedKind> kinds, s
         return columns;
     });
 
+    /// <summary>Whether <paramref name="field"/> is named as what an application keeps for itself — an id, a time stamp — which says nothing to a person when the page has no name for it.</summary>
+    public static bool IsBookkeeping(string field) => Plain(field) is "id" or "uuid" or "guid" or "key" or "at" or "ts" or "timestamp"
+        or "created" or "createdat" or "createdon" or "updated" or "updatedat" or "updatedon" or "modified" or "modifiedat" or "savedat" or "addedat";
+
     private string? LabelOf(IElement control)
     {
         var labelled = control.Id is { Length: > 0 } id ? _page.Value.QuerySelectorAll("label").FirstOrDefault(l => l.GetAttribute("for") == id) : null;

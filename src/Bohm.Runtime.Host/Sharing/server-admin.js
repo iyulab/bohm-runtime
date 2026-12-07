@@ -18,6 +18,7 @@
       peopleTitle: "Connected people", peopleEmpty: "Nobody yet. Once someone pastes the code in Bohm, they appear here.",
       since: function (date) { return "since " + date; },
       appsTitle: "Applications shared on this server", appsEmpty: "None yet. In Bohm, open an application and choose «Share…»; it appears here.",
+      appNote: function (owner, invited, date) { return owner + " · " + invited + " invited · since " + date; },
       keepsTitle: "What this server keeps to",
       keepsData: "Data stays on this server's disk.",
       keepsOut: "The server makes no connection outside the company network.",
@@ -40,6 +41,7 @@
       peopleTitle: "연결한 사람", peopleEmpty: "아직 없습니다. 누군가 Bohm 에 코드를 붙여 넣으면 여기에 나타납니다.",
       since: function (date) { return date + " 부터"; },
       appsTitle: "이 서버에서 함께 쓰는 앱", appsEmpty: "아직 없습니다. Bohm 에서 앱을 열고 «함께 쓰기…»를 고르면 여기에 나타납니다.",
+      appNote: function (owner, invited, date) { return owner + " · 초대 " + invited + "명 · " + date + " 부터"; },
       keepsTitle: "지킬 것",
       keepsData: "데이터는 이 서버 디스크에만 있습니다.",
       keepsOut: "서버는 사내망 밖으로 연결하지 않습니다.",
@@ -72,18 +74,26 @@
     $("code").textContent = view.code;
     var hours = Math.max(1, Math.round((new Date(view.codeExpiresAt) - new Date()) / 3600000));
     $("expires").textContent = t.expires(hours);
-    var list = $("people");
+    fill("people", view.people.map(function (p) { return [p.personName, t.since(day(p.connectedAt))]; }));
+    fill("apps", view.apps.map(function (a) { return [a.title, t.appNote(a.ownerName, a.invited, day(a.sharedAt))]; }));
+  }
+
+  function day(at) { return new Date(at).toLocaleDateString(lang); }
+
+  // A list of names, each with a note — or its «none yet» line.
+  function fill(id, rows) {
+    var list = $(id);
     list.textContent = "";
-    $("people-empty").hidden = view.people.length > 0;
-    view.people.forEach(function (person) {
+    $(id + "-empty").hidden = rows.length > 0;
+    rows.forEach(function (row) {
       var item = document.createElement("li");
       var name = document.createElement("span");
-      name.textContent = person.personName;
-      var when = document.createElement("span");
-      when.className = "muted";
-      when.textContent = t.since(new Date(person.connectedAt).toLocaleDateString(lang));
+      name.textContent = row[0];
+      var note = document.createElement("span");
+      note.className = "muted";
+      note.textContent = row[1];
       item.appendChild(name);
-      item.appendChild(when);
+      item.appendChild(note);
       list.appendChild(item);
     });
   }
