@@ -315,11 +315,16 @@ internal static class AppSharing
         {
             var found = await RecordMigration.FindAsync(app.Records, items, cancel).ConfigureAwait(false);
             var lists = found.Lists;
+            // Counted as they would be once it is changed — what goes up — and not as the lists stand: gone back to from a version
+            // that kept records, it has what was done there too.
+            var taken = await RecordMigration.TakenInAsync(app.Records, items, DateTimeOffset.UtcNow, cancel).ConfigureAwait(false);
             return new JsonObject
             {
                 ["state"] = "needs-records", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
                 ["lists"] = new JsonArray([.. lists.Select(l => l.Database is null ? l.Key : l.Collection).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
-                ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList(), labels),
+                ["collections"] = Collections([.. taken.Live.GroupBy(r => r.Collection, StringComparer.Ordinal)
+                    .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))], labels),
+                ["merged"] = taken.Merged,
                 ["unrecognized"] = new JsonArray([.. RecordLists.Unrecognized(items, [.. lists.Where(l => l.Database is null)]).Select(k => (JsonNode)k)]),
                 ["stores"] = new JsonArray([.. stores.Where(k => k != PageCompatibility.IndexedDb || !found.Stores.ReadsAll).Select(k => (JsonNode)k)]),
             };

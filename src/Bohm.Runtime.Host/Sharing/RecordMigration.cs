@@ -11,9 +11,9 @@ namespace Bohm.Runtime.Host.Sharing;
 /// lists the earlier version kept — whole under storage keys, or in IndexedDB databases mirrored into its folder — come in as
 /// records, in order, with the ids they carried: what the preview showed (<see cref="PendingAsync"/>). The earlier version's
 /// storage stays as it was, so going back to it finds its data.
-/// Each item carried is noted by its fingerprint (<see cref="RecordLists.Fingerprint"/>): changed again after going back, only
-/// the items added or changed there since come in — a record changed or deleted in the records is never brought back from the
-/// earlier copy, and none comes in twice.
+/// The lists are noted as they were carried (<see cref="CarriedList"/>): changed again after going back, what was added, changed
+/// and removed there since is done to the records (<see cref="CarriedLists.Bring"/>) — a record changed or deleted in the records
+/// is never brought back from the earlier copy, and none comes in twice.
 /// </summary>
 internal static class RecordMigration
 {
@@ -30,91 +30,93 @@ internal static class RecordMigration
     /// <summary>
     /// Carries what <paramref name="before"/> kept into records when <paramref name="after"/> keeps them one by one and it did not.
     /// Between two versions that both do, nothing is carried: a list in storage is then the application's own, beside its records.
+    /// The other way round — gone back to a version that keeps lists — what is in them then is noted: the version that keeps
+    /// records may have written over them, and only what is removed from here on was removed by the person.
     /// </summary>
     public static async Task IntoRecordsAsync(HttpContext context, string appId, byte[] before, byte[] after, KeyValueStore storage, CancellationToken cancel)
     {
-        if (!Adoption.AdoptedAppServing.UsesRecords(after) || Adoption.AdoptedAppServing.UsesRecords(before)) return;
+        var usesRecords = Adoption.AdoptedAppServing.UsesRecords(after);
+        if (usesRecords == Adoption.AdoptedAppServing.UsesRecords(before)) return;
         var records = (await context.RequestServices.GetRequiredService<Adoption.OpenApps>().GetAsync(appId).ConfigureAwait(false)).Records;
-        var ledger = await records.LedgerAsync(cancel).ConfigureAwait(false);
         var items = storage.GetItems();
         var kept = await FindAsync(records, items, cancel).ConfigureAwait(false);
-        var carried = await CarriedAsync(records, cancel).ConfigureAwait(false);
-        await NoteUnreadAsync(records, ledger, items, kept, cancel).ConfigureAwait(false);
-        var ops = Plan(ledger, kept.Lists, carried, _ => RecordLedger.NewId());
-        if (ops.Count > 0)
-            await ledger.WriteAsync(new RecordWrite("import-" + RecordLedger.NewId(), ops), RecordStores.Me, cancel).ConfigureAwait(false);
-        foreach (var list in kept.Lists) carried.UnionWith(RecordLists.Fingerprints(list));
-        await records.SaveCarriedAsync(carried, cancel).ConfigureAwait(false);
-    }
-
-    /// <summary>What taking in a version that keeps records one by one would write now: the list items not carried yet.</summary>
-    public static async Task<IReadOnlyList<RecordOp>> PendingAsync(AppRecords records, KeyValueStore storage, CancellationToken cancel)
-    {
-        var kept = await FindAsync(records, storage.GetItems(), cancel).ConfigureAwait(false);
-        var ledger = records.HasLedger ? await records.LedgerAsync(cancel).ConfigureAwait(false) : null;
-        var carried = ledger is null ? [] : await CarriedAsync(records, cancel).ConfigureAwait(false);
-        return Plan(ledger, kept.Lists, carried, n => "p" + n.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    }
-
-    // An item whose id the records have already is that record changed in the earlier version. It replaces the record when that is
-    // still as it was carried; a record changed or removed here since stays as it is, and the item comes in beside it — neither
-    // change is lost, and the person sees both.
-    private static List<RecordOp> Plan(RecordLedger? ledger, IReadOnlyList<RecordList> lists, HashSet<string> carried, Func<int, string> newId)
-    {
-        var ops = new List<RecordOp>();
-        foreach (var list in lists)
+        var carried = await records.CarriedAsync(cancel).ConfigureAwait(false);
+        if (!usesRecords)
         {
-            var marks = RecordLists.Fingerprints(list);
-            for (var i = 0; i < marks.Count; i++)
-            {
-                if (carried.Contains(marks[i])) continue;
-                var record = list.Records[i];
-                var id = RecordLists.IdOf(record);
-                long over = 0;
-                if (id is not null && ops.Exists(o => o.Collection == list.Collection && o.Id == id)) id = null;
-                else if (id is not null && ledger?.Find(list.Collection, id) is { } now)
-                {
-                    if (now.Value is not null && carried.Contains(MarkOf(now))) over = now.Rev;
-                    else if (now.Value is not null && MarkOf(now) == marks[i]) continue;
-                    else id = null;
-                }
-
-                ops.Add(new RecordOp(ops.Count + 1, list.Collection, id ?? newId(ops.Count + 1), over, record));
-            }
+            if (carried.Count > 0)
+                await records.SaveCarriedAsync([.. carried.Select(c => CarriedLists.MarkAway(c, kept.Lists.FirstOrDefault(c.IsOf)))], cancel).ConfigureAwait(false);
+            return;
         }
 
-        return ops;
+        var ledger = await records.LedgerAsync(cancel).ConfigureAwait(false);
+        await NoteUnreadAsync(records, ledger, items, kept, cancel).ConfigureAwait(false);
+        var (ops, now) = await PlanAsync(records, ledger, items, kept, carried, _ => RecordLedger.NewId(), cancel).ConfigureAwait(false);
+        if (ops.Count > 0)
+            await ledger.WriteAsync(new RecordWrite("import-" + RecordLedger.NewId(), ops), RecordStores.Me, cancel).ConfigureAwait(false);
+        await records.SaveCarriedAsync(now, cancel).ConfigureAwait(false);
     }
 
-    private static string MarkOf(RecordState state)
+    /// <summary>
+    /// The records an application that keeps lists would have, were a version that keeps them one by one taken in now.
+    /// </summary>
+    /// <param name="Page">Its records, with those removed.</param>
+    /// <param name="Merged">They are not just what its lists show: what was done in the version that kept records is among them.</param>
+    internal sealed record Taken(RecordPage Page, bool Merged)
     {
-        var record = (JsonObject)state.Value!.DeepClone();
-        record["_id"] = state.Id;
-        return RecordLists.Fingerprint(state.Collection, record);
+        public IEnumerable<RecordState> Live => Page.Changes.Where(s => s.Value is not null);
+    }
+
+    public static async Task<Taken> TakenInAsync(AppRecords records, IReadOnlyDictionary<string, string> items, DateTimeOffset at, CancellationToken cancel)
+    {
+        var kept = await FindAsync(records, items, cancel).ConfigureAwait(false);
+        var ledger = records.HasLedger ? await records.LedgerAsync(cancel).ConfigureAwait(false) : null;
+        var page = ledger is null ? new RecordPage(0, []) : await ledger.ReadAsync(0, TimeSpan.Zero, cancel).ConfigureAwait(false);
+        var carried = ledger is null ? [] : await records.CarriedAsync(cancel).ConfigureAwait(false);
+        var (ops, now) = await PlanAsync(records, ledger, items, kept, carried, n => "p" + n.ToString(System.Globalization.CultureInfo.InvariantCulture), cancel).ConfigureAwait(false);
+        var states = page.Changes.ToDictionary(s => (s.Collection, s.Id));
+        foreach (var op in ops)
+        {
+            var rev = page.Seq + op.N;
+            states[(op.Collection, op.Id)] = new RecordState(op.Collection, op.Id, rev, states.GetValueOrDefault((op.Collection, op.Id))?.Created ?? rev, at, RecordStores.Me, op.Value);
+        }
+
+        var shown = now.Where(c => kept.Lists.Any(c.IsOf)).SelectMany(c => c.Items.Where(i => !i.Away).Select(i => (c.Collection, Item: i))).ToList();
+        var merged = shown.Count != states.Values.Count(s => s.Value is not null)
+            || shown.Exists(s => states.GetValueOrDefault((s.Collection, s.Item.Id))?.Value is not { } value || !s.Item.Value.All(f => JsonNode.DeepEquals(f.Value, value[f.Key])));
+        return new Taken(new RecordPage(page.Seq + ops.Count, [.. states.Values.OrderBy(s => s.Rev)]), merged);
+    }
+
+    // What taking in a version that keeps records one by one writes, and the lists as carried by it. A list whose place now holds
+    // something else, or cannot be read, stays noted as it was: nothing says its items were removed.
+    private static async Task<(List<RecordOp> Ops, List<CarriedList> Carried)> PlanAsync(AppRecords records, RecordLedger? ledger, IReadOnlyDictionary<string, string> items,
+        Kept kept, IReadOnlyList<CarriedList> carried, Func<int, string> newId, CancellationToken cancel)
+    {
+        var ops = new List<RecordOp>();
+        var now = new List<CarriedList>();
+        RecordState? Find(string collection, string id) => ledger?.Find(collection, id);
+        foreach (var list in kept.Lists) now.Add(CarriedLists.Bring(carried.FirstOrDefault(c => c.IsOf(list)), list, Find, newId, ops));
+        var gone = carried.Where(c => !kept.Lists.Any(c.IsOf)).ToList();
+        var mirror = gone.Exists(c => c.Database is not null) ? await records.BrowserStoresAsync(cancel).ConfigureAwait(false) : null;
+        foreach (var list in gone) now.Add(list.Emptied(items, mirror) is { } empty ? CarriedLists.Bring(list, empty, Find, newId, ops) : list);
+        return (ops, now);
     }
 
     /// <summary>
     /// The storage a page of a version that keeps records one by one is given: without the lists carried into its records. Its own
     /// code then cannot carry them again — copying the earlier list on each start brought every item in once more each time
     /// (whatever the change was asked to do, the runtime carries them). The keys stay in storage for the earlier version.
-    /// <c>Aside</c> names the databases it is given anew for the same reason (<see cref="StoreLists.AsidePrefix"/>), and
-    /// <c>Added</c> is how many items of those lists are not carried yet (the earlier version is in use again).
+    /// <c>Aside</c> names the databases it is given anew for the same reason (<see cref="StoreLists.AsidePrefix"/>).
     /// </summary>
-    public static async Task<(IReadOnlyDictionary<string, string> Items, IReadOnlyList<string> Aside, int Added)> ForPageAsync(AppRecords records, IReadOnlyDictionary<string, string> items, CancellationToken cancel)
+    public static async Task<(IReadOnlyDictionary<string, string> Items, IReadOnlyList<string> Aside)> ForPageAsync(AppRecords records, IReadOnlyDictionary<string, string> items, CancellationToken cancel)
     {
-        if (!records.HasLedger) return (items, [], 0);
+        if (!records.HasLedger) return (items, []);
         var kept = await FindAsync(records, items, cancel).ConfigureAwait(false);
-        if (kept.Lists.Count == 0) return (items, [], 0);
-        var carried = await CarriedAsync(records, cancel).ConfigureAwait(false);
-        var gone = kept.Lists.Where(l => RecordLists.Fingerprints(l).Any(carried.Contains)).ToList();
+        if (kept.Lists.Count == 0) return (items, []);
+        var carried = await records.CarriedAsync(cancel).ConfigureAwait(false);
+        var gone = kept.Lists.Where(l => carried.Any(c => CarriedLists.Holds(c, l))).ToList();
         return (RecordLists.Without(items, [.. gone.Where(l => l.Database is null)]),
-            [.. kept.Stores.Whole.Where(d => gone.Exists(l => l.Database == d))],
-            gone.Sum(l => RecordLists.Fingerprints(l).Count(m => !carried.Contains(m))));
+            [.. kept.Stores.Whole.Where(d => gone.Exists(l => l.Database == d))]);
     }
-
-    // None noted: nothing was carried — a list beside the records of an application that always kept them one by one is its own.
-    private static async Task<HashSet<string>> CarriedAsync(AppRecords records, CancellationToken cancel) =>
-        await records.CarriedAsync(cancel).ConfigureAwait(false) ?? new HashSet<string>(StringComparer.Ordinal);
 
     // What is not read as records is carried by the new version's own code, once, into an empty ledger. Changed since it was — the
     // earlier version gone back to and used — it is not carried again: that is noted, and said before the application is shared.

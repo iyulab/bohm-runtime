@@ -666,6 +666,54 @@ public sealed partial class AppSharingTests
         Assert.Equal(["노트북", "마우스", "모니터", "키보드"], titles);
     }
 
+    [Fact]
+    public async Task What_is_changed_or_deleted_in_a_list_after_going_back_is_so_in_the_records_and_the_number_said_is_the_number_kept()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var id = await desktop.AdoptAsync(ListApp);
+        async Task PostAsync(string path, string? html)
+        {
+            using var done = await desktop.ControlClient().PostAsync($"/__control/apps/{id}/{path}", html is null ? null : new ByteArrayContent(Encoding.UTF8.GetBytes(html)), Cancel);
+            Assert.Equal(HttpStatusCode.Created, done.StatusCode);
+        }
+        async Task KeepAsync(params string[] titles)
+        {
+            var value = new JsonArray([.. titles.Select(t => (JsonNode)new JsonObject { ["title"] = t, ["to"] = "김", ["back"] = false })]).ToJsonString();
+            var ops = new JsonObject { ["tab"] = "TAB", ["ops"] = new JsonArray(new JsonObject { ["seq"] = 1, ["op"] = "set", ["key"] = "loans", ["value"] = value }) };
+            using var done = await desktop.PostStorageAsync(id, await desktop.LoadAsync(id), ops.ToJsonString());
+            Assert.True(done.IsSuccessStatusCode);
+        }
+        async Task<(int Count, bool Merged)> SaidAsync()
+        {
+            var view = (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{id}/sharing")).Body;
+            Assert.Equal("needs-records", (string?)view["state"]);
+            return (((JsonArray)view["collections"]!).Sum(c => (int)c!["count"]!), (bool)view["merged"]!);
+        }
+        async Task<List<JsonNode>> LiveAsync() => [.. ((JsonArray)(await DesktopRecordsAsync(desktop, id, HttpMethod.Get))["changes"]!).Where(r => r!["v"] is JsonObject).Select(r => r!)];
+        async Task<List<string>> TitlesAsync() => [.. (await LiveAsync()).OrderBy(r => (long)r["created"]!).Select(r => (string)r["v"]!["title"]!)];
+
+        await KeepAsync("노트북", "모니터", "키보드");
+        Assert.Equal((3, false), await SaidAsync());
+        await PostAsync("revisions", RecordsApp);
+
+        await PostAsync("revisions/1/restore", null);
+        await KeepAsync("노트북", "모니터 27인치");
+        Assert.Equal((2, false), await SaidAsync());
+        await PostAsync("revisions", RecordsApp + "<!-- 2 -->");
+        Assert.Equal(["노트북", "모니터 27인치"], await TitlesAsync());
+
+        // The version that keeps records writes over the list's key: what is then missing there was not deleted by anyone.
+        using (await desktop.PostStorageAsync(id, await desktop.LoadAsync(id), """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loans","value":"[]"}]}""")) { }
+        await PostAsync("revisions/1/restore", null);
+        Assert.Equal((2, true), await SaidAsync());
+        await KeepAsync("마우스");
+        Assert.Equal((3, true), await SaidAsync());
+        await PostAsync("revisions", RecordsApp + "<!-- 3 -->");
+        Assert.Equal(["노트북", "모니터 27인치", "마우스"], await TitlesAsync());
+    }
+
     private static string Mirror(string records, string more = "") =>
         $$"""{"databases":[{"name":"desk","version":1,"stores":[{"name":"keys","keyPath":"id","autoIncrement":true,"indexes":[],"records":[{{records}}]}{{more}}]}]}""";
 
@@ -734,6 +782,18 @@ public sealed partial class AppSharingTests
         await MirrorAsync(Mirror(one + "," + """[2,{"id":2,"who":"B-there"}],[3,{"id":3,"who":"C"}],[4,{"id":4,"who":"D"}]"""));
         await PostAsync("revisions/2/restore", null);
         Assert.Equal(["A", "B-here", "B-there", "C", "D"], await NamesAsync());
+
+        // Deleted there: deleted here, one or all — and the number said before is the number there is after.
+        await PostAsync("revisions/1/restore", null);
+        await MirrorAsync(Mirror(one + "," + """[4,{"id":4,"who":"D"}]"""));
+        needs = await SharingAsync();
+        Assert.Equal((3, true), ((int)needs["collections"]![0]!["count"]!, (bool)needs["merged"]!));   // B-here is not in the earlier version
+        await PostAsync("revisions", changed + "<!-- deleted -->");
+        Assert.Equal(["A", "B-here", "D"], await NamesAsync());
+        await PostAsync("revisions/1/restore", null);
+        await MirrorAsync(Mirror(""));
+        await PostAsync("revisions", changed + "<!-- emptied -->");
+        Assert.Equal(["B-here"], await NamesAsync());
     }
 
     [Fact]

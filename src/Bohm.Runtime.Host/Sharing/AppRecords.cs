@@ -35,30 +35,26 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
 
     private string CarriedFile => Path.Combine(Path.GetDirectoryName(sharingFile)!, CarriedFileName);
 
-    /// <summary>The name, beside the application's records, of the fingerprints of the list items already carried into them.</summary>
+    /// <summary>The name, beside the application's records, of the lists an earlier version kept, as they were last carried into them.</summary>
     public const string CarriedFileName = "records-carried.json";
 
-    /// <summary>
-    /// The fingerprints (<see cref="RecordLists.Fingerprint"/>) of the items of the lists an earlier version kept whole that are
-    /// already carried into records, or <see langword="null"/> when none were ever noted.
-    /// </summary>
-    public async Task<HashSet<string>?> CarriedAsync(CancellationToken cancel = default)
+    /// <summary>The lists an earlier version kept whole, as they were last carried into records; none when nothing was.</summary>
+    public async Task<IReadOnlyList<CarriedList>> CarriedAsync(CancellationToken cancel = default)
     {
-        if (!File.Exists(CarriedFile)) return null;
+        if (!File.Exists(CarriedFile)) return [];
         try
         {
             await using var file = File.OpenRead(CarriedFile);
-            return new HashSet<string>(await JsonSerializer.DeserializeAsync(file, SharingJson.Default.ListString, cancel).ConfigureAwait(false) ?? [], StringComparer.Ordinal);
+            return await JsonSerializer.DeserializeAsync(file, SharingJson.Default.ListCarriedList, cancel).ConfigureAwait(false) ?? [];
         }
         catch (JsonException)
         {
-            return null;
+            return [];
         }
     }
 
-    public Task SaveCarriedAsync(IReadOnlySet<string> carried, CancellationToken cancel = default) =>
-        LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(CarriedFile,
-            JsonSerializer.SerializeToUtf8Bytes(carried.Order(StringComparer.Ordinal).ToList(), SharingJson.Default.ListString), cancel);
+    public Task SaveCarriedAsync(IReadOnlyList<CarriedList> carried, CancellationToken cancel = default) =>
+        LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(CarriedFile, JsonSerializer.SerializeToUtf8Bytes([.. carried], SharingJson.Default.ListCarriedList), cancel);
 
     /// <summary>The mirror of the application's IndexedDB databases in its folder, or <see langword="null"/> when there is none that can be read.</summary>
     public async Task<System.Text.Json.Nodes.JsonNode?> BrowserStoresAsync(CancellationToken cancel = default)

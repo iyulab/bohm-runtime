@@ -89,17 +89,4 @@ public sealed class RecordListsTests
         Assert.Equal(["state", "theme"], left.Keys.Order(StringComparer.Ordinal));
         Assert.Equal("""{"theme":"dark"}""", left["state"]);
     }
-
-    [Fact]
-    public void Records_alike_in_everything_are_told_apart_and_one_changed_is_not_the_one_carried()
-    {
-        static IReadOnlyList<string> Marks(string value) => RecordLists.Fingerprints(RecordLists.Find(new Dictionary<string, string> { ["loans"] = value })[0]);
-
-        var carried = Marks("""[{"t":"A"},{"t":"A"}]""").ToHashSet();
-        Assert.Equal(2, carried.Count);
-        Assert.Single(Marks("""[{"t":"A"},{"t":"A"},{"t":"A"}]"""), m => !carried.Contains(m));
-        Assert.Equal(Marks("""[{"id":1,"t":"A"}]"""), Marks("""[{"t":"A","id":1}]"""));
-        Assert.NotEqual(Marks("""[{"id":1,"t":"A"}]"""), Marks("""[{"id":1,"t":"B"}]"""));
-        Assert.Equal("1", (string?)RecordLists.Find(new Dictionary<string, string> { ["loans"] = """[{"id":1,"t":"A"}]""" })[0].Records[0]["_id"]);
-    }
 }

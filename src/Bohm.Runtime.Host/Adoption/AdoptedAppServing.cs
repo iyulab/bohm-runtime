@@ -235,7 +235,7 @@ internal static class AdoptedAppServing
         }
 
         var usesRecords = UsesRecords(html);
-        var (items, aside, _) = usesRecords ? await Sharing.RecordMigration.ForPageAsync(app.Records, app.Storage.GetItems(), context.RequestAborted).ConfigureAwait(false) : (app.Storage.GetItems(), [], 0);
+        var (items, aside) = usesRecords ? await Sharing.RecordMigration.ForPageAsync(app.Records, app.Storage.GetItems(), context.RequestAborted).ConfigureAwait(false) : (app.Storage.GetItems(), []);
         var page = channel.Open(context, appId, items);
         var records = usesRecords ? await RecordsScriptAsync(context, app, page.Tab).ConfigureAwait(false) : null;
         var (body, charset) = Inject(context, html, page, app, appId, records, aside);

@@ -153,30 +153,18 @@ internal static class PreviewServing
     /// <summary>
     /// The records a preview starts with: the application's own, or — for an application that keeps its lists whole, looked at
     /// in the version that keeps them record by record — those lists as records, as taking the version in would make them; with
-    /// records already kept, those and the list items not carried yet.
+    /// records already kept, those with what was done in the lists since they were carried.
     /// </summary>
     private static async Task<Bohm.Runtime.Sharing.RecordPage> PreviewSeedAsync(HttpContext context, OpenApp? app, string? appId)
     {
         var time = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
         if (app is null || appId is null) return new Bohm.Runtime.Sharing.RecordPage(0, []);
-        var keptOnes = AdoptedAppServing.UsesRecords(await context.RequestServices.GetRequiredService<AdoptionCatalog>().ReadHtmlAsync(appId, context.RequestAborted).ConfigureAwait(false));
-        var pending = keptOnes ? [] : await Sharing.RecordMigration.PendingAsync(app.Records, app.Storage, context.RequestAborted).ConfigureAwait(false);
-        var at = time.GetUtcNow();
-        // Kept records, then the list items taking the version in would add (gone back, items added there since): what it would show.
-        var kept = app.Records.HasLedger
-            ? await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false)
+        var cancel = context.RequestAborted;
+        if (!AdoptedAppServing.UsesRecords(await context.RequestServices.GetRequiredService<AdoptionCatalog>().ReadHtmlAsync(appId, cancel).ConfigureAwait(false)))
+            return (await Sharing.RecordMigration.TakenInAsync(app.Records, app.Storage.GetItems(), time.GetUtcNow(), cancel).ConfigureAwait(false)).Page;
+        return app.Records.HasLedger
+            ? await (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, cancel).ConfigureAwait(false)
             : new Bohm.Runtime.Sharing.RecordPage(0, []);
-        var states = kept.Changes.ToDictionary(s => (s.Collection, s.Id));
-        foreach (var op in pending)
-        {
-            var rev = kept.Seq + op.N;
-            var value = new System.Text.Json.Nodes.JsonObject();
-            foreach (var (name, node) in op.Value!)
-                if (!name.StartsWith('_')) value[name] = node?.DeepClone();
-            states[(op.Collection, op.Id)] = new Bohm.Runtime.Sharing.RecordState(op.Collection, op.Id, rev, states.GetValueOrDefault((op.Collection, op.Id))?.Created ?? rev, at, Sharing.RecordStores.Me, value);
-        }
-
-        return new Bohm.Runtime.Sharing.RecordPage(kept.Seq + pending.Count, [.. states.Values.OrderBy(s => s.Rev)]);
     }
 
     /// <summary>

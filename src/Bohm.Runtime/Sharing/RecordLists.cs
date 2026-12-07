@@ -153,20 +153,6 @@ public static class RecordLists
     private static bool IsCollection(JsonNode? node) =>
         node is JsonArray a && a.Count > 0 && a.All(n => n is JsonObject) || node is JsonObject o && o.Count >= 2 && o.All(p => p.Value is JsonObject);
 
-    /// <summary>
-    /// What identifies a record of a list as one already carried into records: its collection, its id when it has one, and
-    /// its fields (the underscored ones left out, in name order). The same item read again from the same list has the same
-    /// fingerprint; one added to the list or changed in it since does not.
-    /// </summary>
-    public static string Fingerprint(string collection, JsonObject record)
-    {
-        ArgumentNullException.ThrowIfNull(record);
-        var fields = new JsonObject();
-        foreach (var (name, node) in record.Where(p => !p.Key.StartsWith('_')).OrderBy(p => p.Key, StringComparer.Ordinal))
-            fields[name] = node?.DeepClone();
-        return collection + "\n" + (IdOf(record) is { } id ? "#" + id + "\n" : "") + fields.ToJsonString();
-    }
-
     /// <summary>The id <paramref name="record"/> carries (<c>_id</c>), when it has one a ledger can keep.</summary>
     public static string? IdOf(JsonObject record)
     {
@@ -205,23 +191,6 @@ public static class RecordLists
         }
 
         return left;
-    }
-
-    /// <summary>
-    /// The fingerprint of each record of <paramref name="list"/>, in order. Records alike in everything are told apart by how many
-    /// came before: one more of them added later is one not carried yet.
-    /// </summary>
-    public static IReadOnlyList<string> Fingerprints(RecordList list)
-    {
-        ArgumentNullException.ThrowIfNull(list);
-        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
-        return [.. list.Records.Select(r =>
-        {
-            var mark = Fingerprint(list.Collection, r);
-            var before = seen.GetValueOrDefault(mark);
-            seen[mark] = before + 1;
-            return before == 0 ? mark : mark + "\n*" + before.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        })];
     }
 }
 

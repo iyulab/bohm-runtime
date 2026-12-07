@@ -215,11 +215,28 @@ internal static partial class ControlPlane
                 continue;
             }
 
-            // Each record once: the records kept one by one, and what is kept beside them — not again the lists they were carried from.
-            var (items, aside, added) = await Sharing.RecordMigration.ForPageAsync(open.Records, open.Storage.GetItems(), cancel).ConfigureAwait(false);
-            records += TableImport.Collections(items).Sum(c => c.Records) + added
+            // Each record once: the records kept one by one, and what is kept beside them — not again the lists they were carried
+            // from. Gone back to a version that keeps lists, both count as they would once it is changed again.
+            var items = open.Storage.GetItems();
+            IReadOnlyList<string> aside = [];
+            if (open.Records.HasLedger)
+            {
+                if (AdoptedAppServing.UsesRecords(await catalog.ReadHtmlAsync(app.Id, cancel).ConfigureAwait(false)))
+                {
+                    (items, aside) = await Sharing.RecordMigration.ForPageAsync(open.Records, items, cancel).ConfigureAwait(false);
+                    records += (await open.Records.LedgerAsync(cancel).ConfigureAwait(false)).List().Count;
+                }
+                else
+                {
+                    records += (await Sharing.RecordMigration.TakenInAsync(open.Records, items, DateTimeOffset.UtcNow, cancel).ConfigureAwait(false)).Live.Count();
+                    var kept = await Sharing.RecordMigration.FindAsync(open.Records, items, cancel).ConfigureAwait(false);
+                    items = Bohm.Runtime.Sharing.RecordLists.Without(items, [.. kept.Lists.Where(l => l.Database is null)]);
+                    aside = kept.Stores.Whole;
+                }
+            }
+
+            records += TableImport.Collections(items).Sum(c => c.Records)
                 + ((aside.Count == 0 ? browserStores : BrowserStoreRecords(Path.Combine(into, app.Id, BrowserStores.SnapshotFileName), aside)) ?? 0);
-            if (open.Records.HasLedger) records += (await open.Records.LedgerAsync(cancel).ConfigureAwait(false)).List().Count;
         }
 
         return (apps, records, shared, notCarried);

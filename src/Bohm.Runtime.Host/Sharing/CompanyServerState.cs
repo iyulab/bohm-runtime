@@ -225,5 +225,5 @@ internal sealed record Device(string Id, string PersonName, DateTimeOffset Conne
 [JsonSerializable(typeof(SharedApp))]
 [JsonSerializable(typeof(AppShare))]
 [JsonSerializable(typeof(UnreadStorage))]
-[JsonSerializable(typeof(List<string>), TypeInfoPropertyName = "ListString")]
+[JsonSerializable(typeof(List<Bohm.Runtime.Sharing.CarriedList>))]
 internal sealed partial class SharingJson : JsonSerializerContext;
