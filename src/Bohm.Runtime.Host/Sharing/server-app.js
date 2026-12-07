@@ -7,7 +7,7 @@
   var ko = /^ko\b/i.test(navigator.language || "");
   var words = ko ? {
     invited: function (who) { return "· " + who + " 님이 함께 쓰자고 했습니다 · 회사 서버에 저장 · 이 앱은 밖으로 연결하지 못합니다"; },
-    viewing: function (n, me) { return n + "명 보는 중 · " + me + "로 들어옴"; },
+    viewing: function (n, me) { return n + "명 보는 중 · " + me + " 이름으로 들어옴"; },
     offline: "회사 서버에 닿지 않습니다",
     offlineText: function (n) { return n > 0 ? "· 입력한 " + n + "건은 이 창에만 있습니다 — 서버에 닿으면 저절로 보냅니다. 이 창을 닫지 마세요." : "— 다시 닿으면 저절로 이어집니다."; },
     retrying: "다시 시도 중",
