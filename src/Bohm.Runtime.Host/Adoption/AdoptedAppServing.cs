@@ -235,10 +235,10 @@ internal static class AdoptedAppServing
         }
 
         var usesRecords = UsesRecords(html);
-        var items = usesRecords ? await Sharing.RecordMigration.PageItemsAsync(app.Records, app.Storage.GetItems(), context.RequestAborted).ConfigureAwait(false) : app.Storage.GetItems();
+        var (items, aside, _) = usesRecords ? await Sharing.RecordMigration.ForPageAsync(app.Records, app.Storage.GetItems(), context.RequestAborted).ConfigureAwait(false) : (app.Storage.GetItems(), [], 0);
         var page = channel.Open(context, appId, items);
         var records = usesRecords ? await RecordsScriptAsync(context, app, page.Tab).ConfigureAwait(false) : null;
-        var (body, charset) = Inject(context, html, page, app, appId, records);
+        var (body, charset) = Inject(context, html, page, app, appId, records, aside);
 
         // The document carries a snapshot of the data inline; a cached copy would be a stale one.
         response.Headers.CacheControl = "no-store";
@@ -287,10 +287,10 @@ internal static class AdoptedAppServing
     /// for a look (<see cref="PreviewServing"/>) routes the same calls the application's own page would. With no
     /// <paramref name="app"/> (a proposed new application) there is no cached code to point at.
     /// </summary>
-    internal static InjectedDocument Inject(HttpContext context, byte[] html, ChannelPage page, OpenApp? app, string appId, string? records = null)
+    internal static InjectedDocument Inject(HttpContext context, byte[] html, ChannelPage page, OpenApp? app, string appId, string? records = null, IReadOnlyList<string>? aside = null)
     {
         var problems = context.RequestServices.GetRequiredService<ProblemReports>();
-        var before = (app is null ? "" : AssetServing.ImportMap(app.Assets)) + "<script>" + page.Script + "</script><script>" + RuntimeScript(context, appId, page.Tab, MirrorsStores(html)) + "</script>"
+        var before = (app is null ? "" : AssetServing.ImportMap(app.Assets)) + "<script>" + page.Script + "</script><script>" + RuntimeScript(context, appId, page.Tab, MirrorsStores(html), aside ?? []) + "</script>"
             + (records is null ? "" : "<script>" + records + "</script>");
         // Reported lines count every line the injected markup adds before the document's own first line.
         string Markup(int lineOffset) => before + "<script>" + problems.Script(page.Tab, lineOffset) + "</script>";
@@ -326,17 +326,18 @@ internal static class AdoptedAppServing
     private static bool MirrorsStores(byte[] html) =>
         Bohm.Runtime.Adoption.PageCompatibility.OtherStores(System.Text.Encoding.UTF8.GetString(html)).Contains(Bohm.Runtime.Adoption.PageCompatibility.IndexedDb);
 
-    private static string RuntimeScript(HttpContext context, string appId, string tab, bool mirrorStores)
+    private static string RuntimeScript(HttpContext context, string appId, string tab, bool mirrorStores, IReadOnlyList<string> aside)
     {
         var boot = JsonSerializer.Serialize(new Boot(tab, Llm.LlmProviders.Placeholder(appId),
             Llm.LlmProviders.All.Select(p => p.Host).ToList(),
-            context.RequestServices.GetRequiredService<Llm.AnswerModel>().Current?.Endpoint.AbsoluteUri, mirrorStores), BootJson.Default.Boot);
+            context.RequestServices.GetRequiredService<Llm.AnswerModel>().Current?.Endpoint.AbsoluteUri, mirrorStores, aside.Count == 0 ? null : aside), BootJson.Default.Boot);
         return ShimTemplate.Value.Replace("__BOHM_BOOT__", boot, StringComparison.Ordinal);
     }
 
     /// <param name="CompanyBase">The organization's model server's base address, when one is set: an application written for it calls it directly.</param>
     /// <param name="MirrorStores">The page keeps things in IndexedDB: mirror its databases into the application's folder.</param>
-    internal sealed record Boot(string Tab, string LlmPlaceholder, IReadOnlyList<string> LlmHosts, string? CompanyBase, bool MirrorStores = false);
+    /// <param name="AsideStores">Databases whose records the runtime carried: the page opens one of its own in their place (<see cref="Bohm.Runtime.Sharing.StoreLists.AsidePrefix"/>).</param>
+    internal sealed record Boot(string Tab, string LlmPlaceholder, IReadOnlyList<string> LlmHosts, string? CompanyBase, bool MirrorStores = false, IReadOnlyList<string>? AsideStores = null);
 }
 
 /// <summary>

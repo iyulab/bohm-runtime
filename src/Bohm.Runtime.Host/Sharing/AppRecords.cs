@@ -60,6 +60,42 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
         LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(CarriedFile,
             JsonSerializer.SerializeToUtf8Bytes(carried.Order(StringComparer.Ordinal).ToList(), SharingJson.Default.ListString), cancel);
 
+    /// <summary>The mirror of the application's IndexedDB databases in its folder, or <see langword="null"/> when there is none that can be read.</summary>
+    public async Task<System.Text.Json.Nodes.JsonNode?> BrowserStoresAsync(CancellationToken cancel = default)
+    {
+        var file = Path.Combine(Path.GetDirectoryName(sharingFile)!, Adoption.BrowserStores.SnapshotFileName);
+        if (!File.Exists(file)) return null;
+        try
+        {
+            await using var mirror = File.OpenRead(file);
+            return await System.Text.Json.Nodes.JsonNode.ParseAsync(mirror, cancellationToken: cancel).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private string UnreadFile => Path.Combine(Path.GetDirectoryName(sharingFile)!, "records-unread.json");
+
+    /// <summary>What the earlier version kept that could not be read as records, as it was when the version that keeps records was last taken in.</summary>
+    public async Task<UnreadStorage?> UnreadAsync(CancellationToken cancel = default)
+    {
+        if (!File.Exists(UnreadFile)) return null;
+        try
+        {
+            await using var file = File.OpenRead(UnreadFile);
+            return await JsonSerializer.DeserializeAsync(file, SharingJson.Default.UnreadStorage, cancel).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    public Task SaveUnreadAsync(UnreadStorage unread, CancellationToken cancel = default) =>
+        LocalOrigin.Storage.DurableFile.WriteAtomicallyAsync(UnreadFile, JsonSerializer.SerializeToUtf8Bytes(unread, SharingJson.Default.UnreadStorage), cancel);
+
     /// <summary>Where the application is shared, or <see langword="null"/> for one kept on this computer only.</summary>
     public async Task<AppShare?> ShareAsync(CancellationToken cancel = default)
     {
@@ -121,6 +157,11 @@ internal sealed class AppRecords(string folder, string sharingFile) : IAsyncDisp
         _gate.Dispose();
     }
 }
+
+/// <summary>What an earlier version kept in a shape not read as records: only the version that keeps records can carry it, and it does so once.</summary>
+/// <param name="Marks">Each place (a storage key, a database) with a hash of what it held.</param>
+/// <param name="Behind">It changed after it was carried — the earlier version was gone back to and used — so what was added there may not be among the records.</param>
+internal sealed record UnreadStorage(Dictionary<string, string> Marks, bool Behind = false);
 
 /// <summary>
 /// An application shared on a company server: its name there, the people invited with the links made for them, and the owner's

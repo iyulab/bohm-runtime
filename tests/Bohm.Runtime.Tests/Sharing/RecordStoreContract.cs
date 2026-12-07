@@ -176,16 +176,4 @@ public sealed class LocalRecordLedgerTests : RecordStoreContract, IAsyncDisposab
         Assert.Empty(again.Applied);
         Assert.Equal("데미안", (string?)Assert.Single(reopened.List("loans")).Value!["title"]);
     }
-
-    [Fact]
-    public async Task Records_kept_another_way_come_in_keeping_their_ids_and_order()
-    {
-        await using var ledger = await RecordLedger.OpenAsync(_folder);
-        var imported = await ledger.ImportAsync("loans", [new JsonObject { ["title"] = "어린 왕자" }, new JsonObject { ["_id"] = "kept", ["title"] = "코스모스" }, new JsonObject { ["title"] = "모모" }],
-            "나", TestContext.Current.CancellationToken);
-
-        Assert.Equal(3, imported.Count);
-        Assert.Equal(["어린 왕자", "코스모스", "모모"], ledger.List("loans").Select(r => (string?)r.Value!["title"]));
-        Assert.Equal("kept", ledger.List("loans")[1].Id);
-    }
 }

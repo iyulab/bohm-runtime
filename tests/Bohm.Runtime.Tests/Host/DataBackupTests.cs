@@ -75,6 +75,14 @@ public sealed class DataBackupTests
         var copy = summary.GetProperty("folder").GetString()!;
         Assert.True(File.Exists(Path.Combine(copy, "adopted", mirrored, "browser-stores.json")));
         Assert.False(File.Exists(Path.Combine(copy, "adopted", mirrored, "browser-stores.here")));
+
+        // Changed to keep them one by one: the database stays for going back, and the same three are not counted twice.
+        using (var revised = await host.ControlClient().PostAsync($"/__control/apps/{mirrored}/revisions",
+            new ByteArrayContent(Encoding.UTF8.GetBytes("<!doctype html><title>Lockers</title><script>bohmRecords.list('rows');</script>")), Cancel))
+            HttpAssert.Status(HttpStatusCode.Created, revised);
+        using var again = await PostAsync(host, "/__control/backup", new { to = place });
+        HttpAssert.Status(HttpStatusCode.OK, again);
+        Assert.Equal(3, (await JsonOf(again)).GetProperty("records").GetInt32());
     }
 
     [Fact]

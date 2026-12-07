@@ -13,6 +13,7 @@
     if (v.$b === "d") return new Date(v.v);
     if (v.$b === "m") return new Map(v.v.map(function (p) { return [decode(p[0]), decode(p[1])]; }));
     if (v.$b === "s") return new Set(v.v.map(decode));
+    if (v.$b === "x") return null;
     if (v.$b === "o") v = v.v;
     var out = {};
     Object.keys(v).forEach(function (k) { out[k] = decode(v[k]); });

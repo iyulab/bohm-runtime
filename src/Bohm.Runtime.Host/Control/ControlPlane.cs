@@ -57,6 +57,7 @@ namespace Bohm.Runtime.Host.Control;
 /// <item><term><c>POST /__control/apps/promotions</c></term><description>Takes in a proposed application — <c>{ html, title?, sources?: [{ name, rule }], readings?: { name: { source, columns, rows } }, generatedBy? }</c> — <c>generatedBy</c> the AI model that wrote it — with its sources, if any, allowed (taking it in is the person's permission) and the rows read for them kept as the first readings. 201 with the application. Everything is checked first: a bad rule, rows for no source, or rows its source would refuse leave nothing behind (400). With <c>?preview=&lt;token&gt;</c> (the proposed application's preview), what was written while trying it becomes the application's first data.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/previews</c></term><description>Holds the HTML in the body as a preview of a new revision, for a look before it is taken in: answers <c>{ token, origin }</c> — the preview is served at that origin (never the application's own) with the application's current data to read and nowhere to write it, until two minutes after it was last used. Nothing about the application changes.</description></item>
 /// <item><term><c>GET /__control/apps/{id}/previews/{token}</c></term><description>What went wrong while the preview was served: <c>{ errors, afterModel, blocked, askedModel, pending, quietMs }</c> — errors thrown or reported, with lines as in the previewed document, split where its first call to a model was declined: <c>errors</c> arrived before it, <c>afterModel</c> after it — they may follow from that answer, which the application taken in would not get; what the content security policy refused (<c>category host</c>); and whether it called a model; with <c>pending</c> (its origin's requests in flight now) and <c>quietMs</c> (since that last changed, <c>null</c> before any reached it) — a caller waits for the page to go quiet instead of a fixed time. 404 once it has expired or been removed.</description></item>
+/// <item><term><c>GET /__control/apps/{id}/previews/{token}/collections</c></term><description>The names of the collections whose records the previewed version starts with, as it would once taken in; empty for a version that does not keep its records one by one. 404 once the preview has expired or been removed.</description></item>
 /// <item><term><c>DELETE /__control/apps/{id}/previews/{token}</c></term><description>Stops serving the preview.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/revisions/revert</c></term><description>Goes back to the previous revision, code and data together; what the revision being left wrote is kept aside.</description></item>
 /// <item><term><c>GET /__control/apps/{id}/revisions</c></term><description>The application's revisions, oldest first: number, the one before it, when it was taken in, the name of the file it came from (none for an applied change), whether it is in use, the AI model that wrote it (<c>generatedBy</c>, when one did), and — for one the application was put back from — where the data it wrote stands against the data now.</description></item>
@@ -408,12 +409,8 @@ internal static partial class ControlPlane
                 var revisedPath = OriginalPath(request);
                 var revisedFor = Escaped(request, RequestHeader);
                 var revisedBy = Escaped(request, ModelHeader);
-                await ChangeRevisionAsync(context, revisedId, StatusCodes.Status201Created, async storage =>
-                    {
-                        var revised = await catalog.ReviseAsync(revisedId, revisedHtml, revisedPath, storage, revisedFor, revisedBy, cancellationToken: cancel).ConfigureAwait(false);
-                        await Sharing.RecordMigration.IntoRecordsAsync(context, revisedId, revisedHtml, storage, cancel).ConfigureAwait(false);
-                        return revised;
-                    }, app => app.Usage.RecordRevision(reverted: false)).ConfigureAwait(false);
+                await ChangeRevisionAsync(context, revisedId, StatusCodes.Status201Created,
+                    storage => catalog.ReviseAsync(revisedId, revisedHtml, revisedPath, storage, revisedFor, revisedBy, cancellationToken: cancel), app => app.Usage.RecordRevision(reverted: false)).ConfigureAwait(false);
                 break;
 
             case ("POST", ["apps", var restoredId, "revisions", var restoreTo, "restore"]):
@@ -558,6 +555,16 @@ internal static partial class ControlPlane
                 }
 
                 await WriteAsync(response, Report(context, readToken, preview.Errors, preview.AfterModel, preview.Blocked, preview.AskedModel), cancel).ConfigureAwait(false);
+                break;
+
+            case ("GET", ["apps", var collectionsOf, "previews", var collectionsToken, "collections"]):
+                if (context.RequestServices.GetRequiredService<AppPreviews>().Find(collectionsOf, collectionsToken) is not { } previewKeeping)
+                {
+                    response.StatusCode = StatusCodes.Status404NotFound;
+                    break;
+                }
+
+                await WriteAsync(response, await PreviewServing.CollectionsAsync(context, previewKeeping).ConfigureAwait(false), cancel).ConfigureAwait(false);
                 break;
 
             case ("DELETE", ["apps", var previewedApp, "previews", var removedToken]):
@@ -1652,14 +1659,21 @@ internal static partial class ControlPlane
         var services = context.RequestServices;
         var response = context.Response;
         var cancel = context.RequestAborted;
-        // Not a new revision (the same bytes), or nothing to go back to: a 409, already written.
-        if (await ChangeDataAsync(context, appId, change, record).ConfigureAwait(false) is not { } changed) return;
+        var catalog = services.GetRequiredService<AdoptionCatalog>();
+        // Not a new revision (the same bytes), or nothing to go back to: a 409, already written. However a version that keeps its
+        // records one by one comes to be in use — made, taken from a package, gone back to — it finds what the one before it kept.
+        if (await ChangeDataAsync(context, appId, async storage =>
+            {
+                var before = await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
+                var result = await change(storage).ConfigureAwait(false);
+                await Sharing.RecordMigration.IntoRecordsAsync(context, appId, before, await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false), storage, cancel).ConfigureAwait(false);
+                return result;
+            }, record).ConfigureAwait(false) is not { } changed) return;
         // A shared application's people have it open on the company server: the new revision goes there too.
         await Sharing.AppSharing.SendRevisionAsync(services, appId, cancel).ConfigureAwait(false);
 
         if (services.GetRequiredService<RuntimeHostOptions>().FetchAssetsOnAdoption)
             services.GetRequiredService<AssetFetcher>().Start(appId);
-        var catalog = services.GetRequiredService<AdoptionCatalog>();
         response.StatusCode = successStatus;
         var canRevert = await catalog.CanRevertAsync(changed, cancel).ConfigureAwait(false);
         await WriteAsync(response, View(changed, context.Request.Host.Port ?? 80, canRevert), cancel).ConfigureAwait(false);
@@ -2574,6 +2588,7 @@ internal static partial class ControlPlane
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.AlreadyHereView))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.PreviewView))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.PreviewReport))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(List<string>))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(AnswerModel.CheckResult))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(AnswerModel.ModelsResult))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(IReadOnlyList<ModelDownloads.CatalogView>))]

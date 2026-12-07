@@ -64,7 +64,7 @@ internal static class PreviewServing
 
         if (path == Sharing.RecordsEndpoint.Path)
         {
-            await PreviewRecordsAsync(context, app).ConfigureAwait(false);
+            await PreviewRecordsAsync(context, app, preview.AppId).ConfigureAwait(false);
             return;
         }
 
@@ -116,13 +116,14 @@ internal static class PreviewServing
         var channel = context.RequestServices.GetRequiredService<StorageChannel>();
         var items = app is null ? AppPreviews.Written(preview) : app.Storage.GetItems();
         // A version that keeps records one by one sees the lists as the records the runtime carries — not again under their keys.
-        if (app is not null && AdoptedAppServing.UsesRecords(preview.Html)) items = Bohm.Runtime.Sharing.RecordLists.Without(items, Bohm.Runtime.Sharing.RecordLists.Find(items));
+        if (app is not null && preview.AppId is { } of && AdoptedAppServing.UsesRecords(preview.Html))
+            items = await ForRecordsPreviewAsync(context, app, of, items).ConfigureAwait(false);
         // One that pages can be sent to gets a session, as an application's page does — what lets its own page, and no
         // other, call a model once a page has arrived, and write to the store kept with it.
         var page = preview.Pages is null ? new ChannelPage("preview", channel.Script("preview", items)) : channel.Open(context, preview.Scope, items);
         var records = AdoptedAppServing.UsesRecords(preview.Html)
             ? Sharing.RecordsEndpoint.Script(Sharing.RecordsEndpoint.Path, new Dictionary<string, string> { [AdoptedAppServing.RequestHeader] = "1" }, "same-origin",
-                page.Tab, Sharing.RecordStores.Me, await PreviewSeedAsync(context, app).ConfigureAwait(false))
+                page.Tab, Sharing.RecordStores.Me, await PreviewSeedAsync(context, app, preview.AppId).ConfigureAwait(false))
             : null;
         var (body, charset) = AdoptedAppServing.Inject(context, preview.Html, page, app, preview.AppId ?? "preview", records);
         response.Headers.CacheControl = "no-store";
@@ -132,29 +133,57 @@ internal static class PreviewServing
             await response.Body.WriteAsync(body, context.RequestAborted).ConfigureAwait(false);
     }
 
+    // Changed from a version that does not keep records one by one: every list would be carried. From one that does: those carried before.
+    private static async Task<IReadOnlyDictionary<string, string>> ForRecordsPreviewAsync(HttpContext context, OpenApp app, string appId, IReadOnlyDictionary<string, string> items)
+    {
+        var html = await context.RequestServices.GetRequiredService<AdoptionCatalog>().ReadHtmlAsync(appId, context.RequestAborted).ConfigureAwait(false);
+        return AdoptedAppServing.UsesRecords(html)
+            ? (await Sharing.RecordMigration.ForPageAsync(app.Records, items, context.RequestAborted).ConfigureAwait(false)).Items
+            : Bohm.Runtime.Sharing.RecordLists.Without(items, Bohm.Runtime.Sharing.RecordLists.Find(items));
+    }
+
+    /// <summary>The names of the collections <paramref name="preview"/> starts with records in.</summary>
+    internal static async Task<List<string>> CollectionsAsync(HttpContext context, AppPreviews.Preview preview)
+    {
+        if (preview.AppId is not { } appId || !AdoptedAppServing.UsesRecords(preview.Html)) return [];
+        var app = await context.RequestServices.GetRequiredService<OpenApps>().GetAsync(appId).ConfigureAwait(false);
+        return [.. (await PreviewSeedAsync(context, app, appId).ConfigureAwait(false)).Changes.Where(s => s.Value is not null).Select(s => s.Collection).Distinct(StringComparer.Ordinal)];
+    }
+
     /// <summary>
     /// The records a preview starts with: the application's own, or — for an application that keeps its lists whole, looked at
     /// in the version that keeps them record by record — those lists as records, as taking the version in would make them; with
     /// records already kept, those and the list items not carried yet.
     /// </summary>
-    private static async Task<Bohm.Runtime.Sharing.RecordPage> PreviewSeedAsync(HttpContext context, OpenApp? app)
+    private static async Task<Bohm.Runtime.Sharing.RecordPage> PreviewSeedAsync(HttpContext context, OpenApp? app, string? appId)
     {
         var time = context.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
-        if (app is null) return new Bohm.Runtime.Sharing.RecordPage(0, []);
-        var pending = Bohm.Runtime.Sharing.RecordLists.AsPage(await Sharing.RecordMigration.Pending(app.Records, app.Storage, context.RequestAborted).ConfigureAwait(false),
-            Sharing.RecordStores.Me, time.GetUtcNow());
-        if (!app.Records.HasLedger) return pending;
+        if (app is null || appId is null) return new Bohm.Runtime.Sharing.RecordPage(0, []);
+        var keptOnes = AdoptedAppServing.UsesRecords(await context.RequestServices.GetRequiredService<AdoptionCatalog>().ReadHtmlAsync(appId, context.RequestAborted).ConfigureAwait(false));
+        var pending = keptOnes ? [] : await Sharing.RecordMigration.PendingAsync(app.Records, app.Storage, context.RequestAborted).ConfigureAwait(false);
+        var at = time.GetUtcNow();
         // Kept records, then the list items taking the version in would add (gone back, items added there since): what it would show.
-        var kept = await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false);
-        var added = pending.Changes.Select(s => s with { Id = "p" + (kept.Seq + s.Rev), Rev = kept.Seq + s.Rev, Created = kept.Seq + s.Created }).ToList();
-        return new Bohm.Runtime.Sharing.RecordPage(kept.Seq + added.Count, [.. kept.Changes, .. added]);
+        var kept = app.Records.HasLedger
+            ? await (await app.Records.LedgerAsync(context.RequestAborted).ConfigureAwait(false)).ReadAsync(0, TimeSpan.Zero, context.RequestAborted).ConfigureAwait(false)
+            : new Bohm.Runtime.Sharing.RecordPage(0, []);
+        var states = kept.Changes.ToDictionary(s => (s.Collection, s.Id));
+        foreach (var op in pending)
+        {
+            var rev = kept.Seq + op.N;
+            var value = new System.Text.Json.Nodes.JsonObject();
+            foreach (var (name, node) in op.Value!)
+                if (!name.StartsWith('_')) value[name] = node?.DeepClone();
+            states[(op.Collection, op.Id)] = new Bohm.Runtime.Sharing.RecordState(op.Collection, op.Id, rev, states.GetValueOrDefault((op.Collection, op.Id))?.Created ?? rev, at, Sharing.RecordStores.Me, value);
+        }
+
+        return new Bohm.Runtime.Sharing.RecordPage(kept.Seq + pending.Count, [.. states.Values.OrderBy(s => s.Rev)]);
     }
 
     /// <summary>
     /// The records channel of a preview: it reads what it was given, and a write is answered as kept without being kept — a
     /// look at a version changes no data, as the preview's storage writes are dropped.
     /// </summary>
-    private static async Task PreviewRecordsAsync(HttpContext context, OpenApp? app)
+    private static async Task PreviewRecordsAsync(HttpContext context, OpenApp? app, string? appId)
     {
         var request = context.Request;
         var response = context.Response;
@@ -168,7 +197,7 @@ internal static class PreviewServing
         if (HttpMethods.IsGet(request.Method))
         {
             var since = long.TryParse(request.Query["since"], out var s) ? s : 0;
-            var seed = await PreviewSeedAsync(context, app).ConfigureAwait(false);
+            var seed = await PreviewSeedAsync(context, app, appId).ConfigureAwait(false);
             if (since > 0)
             {
                 // Nothing changes under a preview: the page is kept waiting, as for a ledger nobody writes.

@@ -619,6 +619,122 @@ public sealed partial class AppSharingTests
         Assert.Equal(["노트북", "마우스", "모니터", "키보드"], titles);
     }
 
+    private static string Mirror(string records, string more = "") =>
+        $$"""{"databases":[{"name":"desk","version":1,"stores":[{"name":"keys","keyPath":"id","autoIncrement":true,"indexes":[],"records":[{{records}}]}{{more}}]}]}""";
+
+    [Fact]
+    public async Task Records_kept_in_IndexedDB_come_in_and_what_the_earlier_version_adds_or_changes_after_going_back_comes_in_too()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        const string earlier = "<!doctype html><title>열쇠 대장</title><script>indexedDB.open('desk', 1);</script>";
+        var changed = RecordsApp.Replace("</script>", "indexedDB.open('desk', 1);</script>", StringComparison.Ordinal);
+        var id = await desktop.AdoptAsync(earlier);
+        async Task<JsonObject> SharingAsync() => (await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{id}/sharing")).Body;
+        async Task PostAsync(string path, string? html)
+        {
+            using var done = await desktop.ControlClient().PostAsync($"/__control/apps/{id}/{path}", html is null ? null : new ByteArrayContent(Encoding.UTF8.GetBytes(html)), Cancel);
+            Assert.Equal(HttpStatusCode.Created, done.StatusCode);
+        }
+        async Task MirrorAsync(string mirror)
+        {
+            using var app = desktop.ClientForApp(id);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/__bohm/stores") { Content = new StringContent(mirror, Encoding.UTF8, "application/json") };
+            request.Headers.Add("X-Bohm-Request", "1");
+            using var kept = await app.SendAsync(request, Cancel);
+            Assert.Equal(HttpStatusCode.NoContent, kept.StatusCode);
+        }
+        async Task<List<string>> NamesAsync() => [.. ((JsonArray)(await DesktopRecordsAsync(desktop, id, HttpMethod.Get))["changes"]!)
+            .Where(r => r!["v"] is JsonObject).Select(r => (string)r!["v"]!["who"]!).Order(StringComparer.Ordinal)];
+
+        const string one = """[1,{"id":1,"who":"A","at":{"$b":"d","v":"2026-12-07T09:00:00.000Z"}}]""";
+        const string two = """[2,{"id":2,"who":"B"}]""";
+        await MirrorAsync(Mirror(one + "," + two));
+        var needs = await SharingAsync();
+        Assert.Equal("needs-records", (string?)needs["state"]);
+        Assert.Empty((JsonArray)needs["stores"]!);
+        Assert.Equal(("keys", 2), ((string?)needs["collections"]![0]!["name"], (int)needs["collections"]![0]!["count"]!));
+
+        // A preview of the change starts with them, and says in which collections.
+        using (var preview = await desktop.ControlClient().PostAsync($"/__control/apps/{id}/previews", new ByteArrayContent(Encoding.UTF8.GetBytes(changed)), Cancel))
+        {
+            var token = (string)JsonNode.Parse(await preview.Content.ReadAsStringAsync(Cancel))!["token"]!;
+            Assert.Equal("[\"keys\"]", await desktop.ControlClient().GetStringAsync(new Uri($"/__control/apps/{id}/previews/{token}/collections", UriKind.Relative), Cancel));
+        }
+
+        // In at once, before the page opens; the page is given a database of its own in the place of the one they came from.
+        await PostAsync("revisions", changed);
+        Assert.Equal(["A", "B"], await NamesAsync());
+        Assert.Equal("2026-12-07T09:00:00.000Z", (string?)(await DesktopRecordsAsync(desktop, id, HttpMethod.Get))["changes"]![0]!["v"]!["at"]);
+        using (var app = desktop.ClientForApp(id))
+            Assert.Contains("\"asideStores\":[\"desk\"]", await app.GetStringAsync(new Uri("/", UriKind.Relative), Cancel), StringComparison.Ordinal);
+
+        // Gone back: the earlier version has its own database. One added there, one changed there — then changed again.
+        await PostAsync("revisions/1/restore", null);
+        using (var app = desktop.ClientForApp(id))
+            Assert.DoesNotContain("\"asideStores\":[", await app.GetStringAsync(new Uri("/", UriKind.Relative), Cancel), StringComparison.Ordinal);
+        await MirrorAsync(Mirror(one + "," + """[2,{"id":2,"who":"B2"}],[3,{"id":3,"who":"C"}]"""));
+        await PostAsync("revisions", changed + "<!-- again -->");
+        Assert.Equal(["A", "B2", "C"], await NamesAsync());
+        Assert.Equal("ready", (string?)(await SharingAsync())["state"]);
+
+        // A record changed here stays as it is when the earlier version changed it too: both are there. Going forward by the history carries as well.
+        var second = ((JsonArray)(await DesktopRecordsAsync(desktop, id, HttpMethod.Get))["changes"]!).Single(r => (string?)r!["id"] == "2")!;
+        await DesktopRecordsAsync(desktop, id, HttpMethod.Post, new JsonObject { ["tab"] = "d9", ["ops"] = new JsonArray(new JsonObject
+            { ["n"] = 1, ["c"] = "keys", ["id"] = "2", ["base"] = (long)second["rev"]!, ["v"] = new JsonObject { ["id"] = 2, ["who"] = "B-here" } }) });
+        await PostAsync("revisions/1/restore", null);
+        await MirrorAsync(Mirror(one + "," + """[2,{"id":2,"who":"B-there"}],[3,{"id":3,"who":"C"}],[4,{"id":4,"who":"D"}]"""));
+        await PostAsync("revisions/2/restore", null);
+        Assert.Equal(["A", "B-here", "B-there", "C", "D"], await NamesAsync());
+    }
+
+    [Fact]
+    public async Task What_is_not_read_as_records_and_changed_after_it_was_carried_is_said_before_sharing()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        var id = await desktop.AdoptAsync(ListApp);
+        async Task<bool?> BehindAsync() => (bool?)(await ControlAsync(desktop, HttpMethod.Get, $"/__control/apps/{id}/sharing")).Body["behind"];
+        async Task PostAsync(string path, string? html)
+        {
+            using var done = await desktop.ControlClient().PostAsync($"/__control/apps/{id}/{path}", html is null ? null : new ByteArrayContent(Encoding.UTF8.GetBytes(html)), Cancel);
+            Assert.Equal(HttpStatusCode.Created, done.StatusCode);
+        }
+        async Task KeepAsync(string value)
+        {
+            using var done = await desktop.PostStorageAsync(id, await desktop.LoadAsync(id), """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"lines","value":"VALUE"}]}""".Replace("VALUE", value, StringComparison.Ordinal));
+        }
+
+        await KeepAsync("노트북\\t김\\n모니터\\t이");
+        await PostAsync("revisions", RecordsApp);
+        await DesktopRecordsAsync(desktop, id, HttpMethod.Post, Write("d0", 1, "r0", 0, "노트북", "박지민"));   // the new version carried them itself
+        Assert.False(await BehindAsync());
+        await PostAsync("revisions/1/restore", null);
+        await PostAsync("revisions", RecordsApp + "<!-- 2 -->");
+        Assert.False(await BehindAsync());   // nothing changed there meanwhile
+        await PostAsync("revisions/1/restore", null);
+        await KeepAsync("노트북\\t김\\n모니터\\t이\\n마우스\\t한");
+        await PostAsync("revisions", RecordsApp + "<!-- 3 -->");
+        Assert.True(await BehindAsync());
+    }
+
+    [Fact]
+    public async Task A_list_an_application_keeps_beside_its_records_stays_its_own_when_it_is_changed()
+    {
+        await using var desktop = await RunningHost.StartAsync();
+        var id = await desktop.AdoptAsync(RecordsApp);
+        using (await desktop.PostStorageAsync(id, await desktop.LoadAsync(id),
+            """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"recent","value":"[{\"q\":\"모모\"}]"}]}""")) { }
+        await DesktopRecordsAsync(desktop, id, HttpMethod.Post, Write("d0", 1, "r0", 0, "모모", "나"));
+        using (var done = await desktop.ControlClient().PostAsync($"/__control/apps/{id}/revisions", new ByteArrayContent(Encoding.UTF8.GetBytes(RecordsApp + "<!-- 2 -->")), Cancel))
+            Assert.Equal(HttpStatusCode.Created, done.StatusCode);
+
+        Assert.Contains("recent", (await desktop.LoadAsync(id)).Items, StringComparison.Ordinal);
+        Assert.Single((JsonArray)(await DesktopRecordsAsync(desktop, id, HttpMethod.Get))["changes"]!);
+    }
+
     [GeneratedRegex(@"/a/(?<slug>[a-z0-9]+)/#k=(?<key>[a-z0-9]+)$")]
     private static partial Regex LinkShape();
 }

@@ -300,14 +300,15 @@ internal static class AppSharing
         var labels = new FieldLabels(await catalog.GetCollectionsAsync(appId, cancel).ConfigureAwait(false), html);
         if (!AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && (RecordLists.KeepsInStorage(html) || items.Count > 0))
         {
-            var lists = RecordLists.Find(items);
+            var found = await RecordMigration.FindAsync(app.Records, items, cancel).ConfigureAwait(false);
+            var lists = found.Lists;
             return new JsonObject
             {
                 ["state"] = "needs-records", ["serverName"] = connection.ServerName, ["address"] = connection.Address,
-                ["lists"] = new JsonArray([.. lists.Select(l => l.Key).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
+                ["lists"] = new JsonArray([.. lists.Select(l => l.Database is null ? l.Key : l.Collection).Distinct(StringComparer.Ordinal).Select(k => (JsonNode)k)]),
                 ["collections"] = Collections(lists.Select(l => (l.Collection, l.Records.Count, l.Records.SelectMany(r => r.Select(f => f.Key)))).ToList(), labels),
-                ["unrecognized"] = new JsonArray([.. RecordLists.Unrecognized(items, lists).Select(k => (JsonNode)k)]),
-                ["stores"] = new JsonArray([.. stores.Select(k => (JsonNode)k)]),
+                ["unrecognized"] = new JsonArray([.. RecordLists.Unrecognized(items, [.. lists.Where(l => l.Database is null)]).Select(k => (JsonNode)k)]),
+                ["stores"] = new JsonArray([.. stores.Where(k => k != PageCompatibility.IndexedDb || !found.Stores.ReadsAll).Select(k => (JsonNode)k)]),
             };
         }
         var kept = app.Records.HasLedger ? (await app.Records.LedgerAsync(cancel).ConfigureAwait(false)).List() : [];
@@ -321,6 +322,8 @@ internal static class AppSharing
             // Not keeping records one by one, running script, and keeping nothing found: where it keeps things — if it does — was not
             // found. Said as such, never as no records.
             ["unseen"] = !AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && RecordLists.RunsScript(html),
+            // What it could not carry was added to in the earlier version after it was carried: not among these records, it may be.
+            ["behind"] = AdoptedAppServing.UsesRecords(Encoding.UTF8.GetBytes(html)) && await app.Records.UnreadAsync(cancel).ConfigureAwait(false) is { Behind: true },
             ["collections"] = Collections([.. kept.GroupBy(r => r.Collection, StringComparer.Ordinal)
                 .Select(g => (g.Key, g.Count(), g.SelectMany(r => r.Value!.Select(f => f.Key))))], labels),
         };

@@ -224,5 +224,6 @@ internal sealed record Device(string Id, string PersonName, DateTimeOffset Conne
 [JsonSerializable(typeof(CompanyServerClient.Left))]
 [JsonSerializable(typeof(SharedApp))]
 [JsonSerializable(typeof(AppShare))]
+[JsonSerializable(typeof(UnreadStorage))]
 [JsonSerializable(typeof(List<string>), TypeInfoPropertyName = "ListString")]
 internal sealed partial class SharingJson : JsonSerializerContext;

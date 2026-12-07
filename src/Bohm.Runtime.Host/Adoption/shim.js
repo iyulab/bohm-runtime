@@ -115,7 +115,9 @@
   // The application's IndexedDB, mirrored into its folder (the runtime does not hold the browser's storage): a copy of the folder -
   // a backup, an export - then carries it, and the runtime fills the databases from it on a computer that does not hold them yet.
   // Taken a moment after the page has drawn, after each change (gathered), and as the page is left. Only for a page that uses it.
-  if (boot.mirrorStores && window.indexedDB && indexedDB.databases) {
+  var openDatabase = window.indexedDB && IDBFactory.prototype.open;
+  var listDatabases = window.indexedDB && IDBFactory.prototype.databases;
+  if (boot.mirrorStores && window.indexedDB && listDatabases) {
     var mirrorTimer = 0;
     var encode = function (v) {
       if (v instanceof Date) return { $b: "d", v: v.toISOString() };
@@ -123,14 +125,14 @@
       if (v instanceof Map) return { $b: "m", v: Array.from(v.entries()).map(function (p) { return [encode(p[0]), encode(p[1])]; }) };
       if (v instanceof Set) return { $b: "s", v: Array.from(v.values()).map(encode) };
       if (v === null || typeof v !== "object") return typeof v === "function" ? undefined : v;
-      if (v instanceof Blob || v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return null;
+      if (v instanceof Blob || v instanceof ArrayBuffer || ArrayBuffer.isView(v)) return { $b: "x" };  // not carried
       var out = {};
       Object.keys(v).forEach(function (k) { out[k] = encode(v[k]); });
       return Object.prototype.hasOwnProperty.call(v, "$b") ? { $b: "o", v: out } : out;
     };
     var readDatabase = function (info) {
       return new Promise(function (resolve) {
-        var open = indexedDB.open(info.name);
+        var open = openDatabase.call(indexedDB, info.name);
         open.onerror = function () { resolve(null); };
         open.onupgradeneeded = function () { open.transaction.abort(); };
         open.onsuccess = function () {
@@ -161,7 +163,7 @@
     };
     var mirror = function () {
       mirrorTimer = 0;
-      indexedDB.databases().then(function (list) {
+      listDatabases.call(indexedDB).then(function (list) {
         return Promise.all(list.filter(function (d) { return d.name; }).map(readDatabase));
       }).then(function (databases) {
         databases = databases.filter(function (d) { return d; });
@@ -182,6 +184,25 @@
     var flush = function () { if (mirrorTimer) { clearTimeout(mirrorTimer); mirror(); } };
     document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") flush(); });
     window.addEventListener("pagehide", flush);
+  }
+
+  // Databases whose records the runtime carried into the records channel: this version's own code gets a database of its own under
+  // the same name, so it cannot carry them again, and the earlier version's stays as it was for going back.
+  if (boot.asideStores && window.indexedDB) {
+    var aside = "bohm-aside:";
+    var nameOf = function (name) { return boot.asideStores.indexOf(String(name)) >= 0 ? aside + name : name; };
+    var removeDatabase = IDBFactory.prototype.deleteDatabase;
+    IDBFactory.prototype.open = function (name, version) {
+      return arguments.length > 1 && version !== undefined ? openDatabase.call(this, nameOf(name), version) : openDatabase.call(this, nameOf(name));
+    };
+    IDBFactory.prototype.deleteDatabase = function (name) { return removeDatabase.call(this, nameOf(name)); };
+    if (listDatabases) IDBFactory.prototype.databases = function () {
+      return listDatabases.call(this).then(function (list) {
+        return list.filter(function (d) { return boot.asideStores.indexOf(d.name) < 0; }).map(function (d) {
+          return { name: d.name.indexOf(aside) === 0 ? d.name.slice(aside.length) : d.name, version: d.version };
+        });
+      });
+    };
   }
 
   // AI provider calls. An application that asks for a provider's API key with prompt() gets a

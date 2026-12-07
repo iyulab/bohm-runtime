@@ -215,7 +215,10 @@ internal static partial class ControlPlane
                 continue;
             }
 
-            records += TableImport.Collections(open.Storage.GetItems()).Sum(c => c.Records) + (browserStores ?? 0);
+            // Each record once: the records kept one by one, and what is kept beside them — not again the lists they were carried from.
+            var (items, aside, added) = await Sharing.RecordMigration.ForPageAsync(open.Records, open.Storage.GetItems(), cancel).ConfigureAwait(false);
+            records += TableImport.Collections(items).Sum(c => c.Records) + added
+                + ((aside.Count == 0 ? browserStores : BrowserStoreRecords(Path.Combine(into, app.Id, BrowserStores.SnapshotFileName), aside)) ?? 0);
             if (open.Records.HasLedger) records += (await open.Records.LedgerAsync(cancel).ConfigureAwait(false)).List().Count;
         }
 
@@ -237,13 +240,14 @@ internal static partial class ControlPlane
     }
 
     // How many records the mirror of a page's IndexedDB holds; null when there is none.
-    private static int? BrowserStoreRecords(string file)
+    private static int? BrowserStoreRecords(string file, IReadOnlyList<string>? except = null)
     {
         if (!File.Exists(file)) return null;
         try
         {
             using var mirror = JsonDocument.Parse(File.ReadAllBytes(file));
             return mirror.RootElement.GetProperty("databases").EnumerateArray()
+                .Where(d => except is null || !except.Contains(d.GetProperty("name").GetString()))
                 .SelectMany(d => d.GetProperty("stores").EnumerateArray()).Sum(s => s.GetProperty("records").GetArrayLength());
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException)

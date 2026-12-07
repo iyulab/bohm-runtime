@@ -160,24 +160,10 @@ public sealed class RecordLedger : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Takes in <paramref name="records"/> as new records of <paramref name="collection"/>, written by <paramref name="author"/>
-    /// — the records an application kept some other way, becoming its first records here. A record's own <c>_id</c> is kept
-    /// when it has one not taken yet; the others get a new one.
-    /// </summary>
-    public async Task<IReadOnlyList<RecordState>> ImportAsync(string collection, IEnumerable<JsonObject> records, string author, CancellationToken cancel = default)
+    /// <summary>The record as the ledger holds it — its value <see langword="null"/> when it was removed — or <see langword="null"/> for one never written.</summary>
+    public RecordState? Find(string collection, string id)
     {
-        var ops = new List<RecordOp>();
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var record in records)
-        {
-            var id = record["_id"] is JsonValue given && given.TryGetValue<string>(out var text) && text.Length is > 0 and <= MaxNameLength && ids.Add(text)
-                ? text : NewId(ids);
-            ops.Add(new RecordOp(ops.Count + 1, collection, id, 0, record));
-        }
-
-        var result = await WriteAsync(new RecordWrite("import-" + NewId(ids), ops), author, cancel).ConfigureAwait(false);
-        return result.Applied;
+        lock (_records) return _records.GetValueOrDefault(KeyOf(collection, id));
     }
 
     /// <summary>
