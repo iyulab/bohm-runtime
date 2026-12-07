@@ -388,7 +388,7 @@ internal static partial class ControlPlane
                     break;
                 }
 
-                await ChangeRevisionAsync(context, fromPackageId, StatusCodes.Status201Created,
+                await ChangeRevisionAsync(context, fromPackageId, StatusCodes.Status201Created, () => Task.FromResult<byte[]?>(packagePage),
                     storage => catalog.ReviseAsync(fromPackageId, packagePage, packageFile, storage, cancellationToken: cancel), app => app.Usage.RecordRevision(reverted: false)).ConfigureAwait(false);
                 break;
 
@@ -409,7 +409,7 @@ internal static partial class ControlPlane
                 var revisedPath = OriginalPath(request);
                 var revisedFor = Escaped(request, RequestHeader);
                 var revisedBy = Escaped(request, ModelHeader);
-                await ChangeRevisionAsync(context, revisedId, StatusCodes.Status201Created,
+                await ChangeRevisionAsync(context, revisedId, StatusCodes.Status201Created, () => Task.FromResult<byte[]?>(revisedHtml),
                     storage => catalog.ReviseAsync(revisedId, revisedHtml, revisedPath, storage, revisedFor, revisedBy, cancellationToken: cancel), app => app.Usage.RecordRevision(reverted: false)).ConfigureAwait(false);
                 break;
 
@@ -423,7 +423,7 @@ internal static partial class ControlPlane
                 }
 
                 // Going back to an earlier revision's code is a new revision: the data stays as it is, «revert» undoes it.
-                await ChangeRevisionAsync(context, restoredId, StatusCodes.Status201Created,
+                await ChangeRevisionAsync(context, restoredId, StatusCodes.Status201Created, async () => await catalog.ReadHtmlAsync(restoredId, restoreRevision, cancel).ConfigureAwait(false),
                     storage => catalog.RestoreAsync(restoredId, restoreRevision, storage, cancel), app => app.Usage.RecordRevision(reverted: true)).ConfigureAwait(false);
                 break;
 
@@ -580,6 +580,8 @@ internal static partial class ControlPlane
                 }
 
                 await ChangeRevisionAsync(context, revertedId, StatusCodes.Status200OK,
+                    async () => (await catalog.ListRevisionsAsync(revertedId, cancel).ConfigureAwait(false)).FirstOrDefault(r => r.InUse)?.Previous is { } previous
+                        ? await catalog.ReadHtmlAsync(revertedId, previous, cancel).ConfigureAwait(false) : null,
                     storage => catalog.RevertAsync(revertedId, storage, cancel), app => app.Usage.RecordRevision(reverted: true)).ConfigureAwait(false);
                 break;
 
@@ -592,7 +594,7 @@ internal static partial class ControlPlane
                 }
 
                 // The same lossless order as a revision change: the code stays, the data is replaced, pages reload.
-                await ChangeRevisionAsync(context, importedTo, StatusCodes.Status200OK, segments[4] switch
+                await ChangeRevisionAsync(context, importedTo, StatusCodes.Status200OK, next: null, segments[4] switch
                 {
                     "import" => storage => catalog.ImportUndoneAsync(importedTo, keptRevision, storage, cancel),
                     "undo-import" => storage => catalog.UndoImportAsync(importedTo, keptRevision, storage, cancel),
@@ -1653,22 +1655,38 @@ internal static partial class ControlPlane
     /// code switched. The application's code from other hosts is fetched again afterwards, since
     /// the new revision may load different code.
     /// </summary>
-    private static async Task ChangeRevisionAsync(HttpContext context, string appId, int successStatus,
+    /// <param name="next">The code it would run — read first, since a shared application does not take every version
+    /// (<see cref="Sharing.AppSharing.TakesAsync"/>); <see langword="null"/> when only the data changes.</param>
+    private static async Task ChangeRevisionAsync(HttpContext context, string appId, int successStatus, Func<Task<byte[]?>>? next,
         Func<KeyValueStore, Task<AdoptedApp>> change, Action<OpenApp>? record)
     {
         var services = context.RequestServices;
         var response = context.Response;
         var cancel = context.RequestAborted;
         var catalog = services.GetRequiredService<AdoptionCatalog>();
+        var refused = false;
         // Not a new revision (the same bytes), or nothing to go back to: a 409, already written. However a version that keeps its
         // records one by one comes to be in use — made, taken from a package, gone back to — it finds what the one before it kept.
         if (await ChangeDataAsync(context, appId, async storage =>
             {
                 var before = await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false);
+                if (next is not null && await next().ConfigureAwait(false) is { } after && !await Sharing.AppSharing.TakesAsync(services, appId, before, after, cancel).ConfigureAwait(false))
+                {
+                    refused = true;
+                    throw new InvalidOperationException("Shared, and the version does not keep its records one by one.");
+                }
+
                 var result = await change(storage).ConfigureAwait(false);
                 await Sharing.RecordMigration.IntoRecordsAsync(context, appId, before, await catalog.ReadHtmlAsync(appId, cancel).ConfigureAwait(false), storage, cancel).ConfigureAwait(false);
                 return result;
-            }, record).ConfigureAwait(false) is not { } changed) return;
+            }, record).ConfigureAwait(false) is not { } changed)
+        {
+            if (refused)
+                await ControlProblems.RefuseAsync(context, StatusCodes.Status409Conflict, "shared-needs-records",
+                    "This application is shared, and that version does not keep its records one by one: what people enter would not be kept on the server. End sharing first.").ConfigureAwait(false);
+            return;
+        }
+
         // A shared application's people have it open on the company server: the new revision goes there too.
         await Sharing.AppSharing.SendRevisionAsync(services, appId, cancel).ConfigureAwait(false);
 

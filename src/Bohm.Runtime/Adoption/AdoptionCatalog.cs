@@ -611,6 +611,16 @@ public sealed partial class AdoptionCatalog
         return await File.ReadAllBytesAsync(HtmlPath(app), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>The bytes of revision <paramref name="revision"/> of application <paramref name="id"/>, in use or not.</summary>
+    /// <exception cref="KeyNotFoundException">There is no such revision.</exception>
+    public async Task<byte[]> ReadHtmlAsync(string id, int revision, CancellationToken cancellationToken = default)
+    {
+        RequireValidId(id);
+        var path = HtmlPath(id, revision);
+        if (revision <= 0 || !File.Exists(path)) throw new KeyNotFoundException($"Application '{id}' has no revision {revision}.");
+        return await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Takes in <paramref name="html"/> as a new revision of application <paramref name="id"/>: the
     /// same application, with the same data, running new code. Before the code changes, the data is
@@ -667,7 +677,7 @@ public sealed partial class AdoptionCatalog
         var app = await GetAsync(id, cancellationToken).ConfigureAwait(false) ?? throw new KeyNotFoundException($"No adopted application '{id}'.");
         if (revision <= 0) throw new KeyNotFoundException($"Application '{id}' has no revision {revision}.");
         if (revision == app.Revision) throw new InvalidOperationException("That revision is the one in use.");
-        var path = revision <= 1 ? Path.Combine(AppDirectory(id), HtmlFile) : Path.Combine(RevisionFolder(id, revision), HtmlFile);
+        var path = HtmlPath(id, revision);
         if (!File.Exists(path) || (revision > 1 && await ReadRevisionAsync(RevisionFolder(id, revision), cancellationToken).ConfigureAwait(false) is null))
             throw new KeyNotFoundException($"Application '{id}' has no revision {revision}.");
         var html = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
@@ -1026,8 +1036,10 @@ public sealed partial class AdoptionCatalog
     private string RevisionFolder(string id, int revision) =>
         Path.Combine(AppDirectory(id), RevisionsDirectory, revision.ToString(CultureInfo.InvariantCulture));
 
-    private string HtmlPath(AdoptedApp app) =>
-        app.Revision <= 1 ? Path.Combine(AppDirectory(app.Id), HtmlFile) : Path.Combine(RevisionFolder(app.Id, app.Revision), HtmlFile);
+    private string HtmlPath(AdoptedApp app) => HtmlPath(app.Id, app.Revision);
+
+    private string HtmlPath(string id, int revision) =>
+        revision <= 1 ? Path.Combine(AppDirectory(id), HtmlFile) : Path.Combine(RevisionFolder(id, revision), HtmlFile);
 
     /// <summary>Opens the data storage of application <paramref name="id"/>.</summary>
     public Task<KeyValueStore> OpenStorageAsync(string id, KeyValueStoreOptions? options = null, CancellationToken cancellationToken = default)

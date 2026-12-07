@@ -315,6 +315,46 @@ public sealed partial class AppSharingTests
     }
 
     [Fact]
+    public async Task A_shared_application_is_not_changed_to_a_version_whose_entries_the_server_would_not_keep_until_sharing_ends()
+    {
+        await using var server = await StartServerAsync();
+        await using var desktop = await RunningHost.StartAsync();
+        await ConnectAsync(server, desktop, "박지민");
+        using var control = desktop.ControlClient();
+        async Task<(HttpStatusCode Status, string? Reason)> ChangeAsync(string id, string path, string? html = null)
+        {
+            using var answer = await control.PostAsync($"/__control/apps/{id}/{path}", html is null ? null : new ByteArrayContent(Encoding.UTF8.GetBytes(html)), Cancel);
+            return (answer.StatusCode, (string?)(JsonNode.Parse(await answer.Content.ReadAsStringAsync(Cancel)) as JsonObject)?["reason"]);
+        }
+
+        var id = await desktop.AdoptAsync(ListApp);
+        Assert.Equal(HttpStatusCode.Created, (await ChangeAsync(id, "revisions", RecordsApp)).Status);
+        await DesktopRecordsAsync(desktop, id, HttpMethod.Post, Write("d0", 1, "r0", 0, "어린 왕자", "박지민"));
+        Assert.Equal(HttpStatusCode.OK, (await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{id}/sharing")).Status);
+
+        // Back one step, back by the history, a new version: each is refused with the reason, and the version in use stays.
+        foreach (var (path, html) in new[] { ("revisions/revert", null), ("revisions/1/restore", null), ("revisions", ListApp + "<!-- new -->") })
+            Assert.Equal((HttpStatusCode.Conflict, "shared-needs-records"), await ChangeAsync(id, path, html));
+        using (var app = desktop.ClientForApp(id))
+            Assert.Contains("bohmRecords.subscribe", await app.GetStringAsync(new Uri("/", UriKind.Relative), Cancel), StringComparison.Ordinal);
+
+        // One that keeps its records one by one is taken in as before; the same bytes again are still only «not a new version».
+        Assert.Equal(HttpStatusCode.Created, (await ChangeAsync(id, "revisions", RecordsApp + "<!-- new -->")).Status);
+        Assert.Equal((HttpStatusCode.Conflict, "conflict"), await ChangeAsync(id, "revisions", RecordsApp + "<!-- new -->"));
+
+        // Sharing ended, the records are here again and the earlier version can be gone back to.
+        Assert.Equal(HttpStatusCode.OK, (await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{id}/sharing/end")).Status);
+        Assert.Equal(HttpStatusCode.Created, (await ChangeAsync(id, "revisions/1/restore")).Status);
+
+        // A page that keeps nothing is shared without records: another such page may follow it, one that keeps things in storage may not.
+        const string Plain = "<!doctype html><title>계산기</title><p>1 + 1</p>";
+        var plain = await desktop.AdoptAsync(Plain);
+        Assert.Equal(HttpStatusCode.OK, (await ControlAsync(desktop, HttpMethod.Post, $"/__control/apps/{plain}/sharing")).Status);
+        Assert.Equal(HttpStatusCode.Created, (await ChangeAsync(plain, "revisions", Plain + "<p>2</p>")).Status);
+        Assert.Equal((HttpStatusCode.Conflict, "shared-needs-records"), await ChangeAsync(plain, "revisions", ListApp));
+    }
+
+    [Fact]
     public async Task Ending_while_the_server_is_out_of_reach_changes_nothing_and_asking_again_goes_on()
     {
         var server = await StartServerAsync();

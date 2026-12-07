@@ -216,6 +216,19 @@ internal static class AppSharing
     }
 
     /// <summary>
+    /// Whether an application running <paramref name="before"/> may run <paramref name="after"/> as far as sharing goes. Shared, its
+    /// people open it from the server, where a page's storage lasts only as long as the page: a version that keeps things there, or
+    /// one that leaves the records the people write unread, is not taken until sharing has ended and the records are here again.
+    /// </summary>
+    internal static async Task<bool> TakesAsync(IServiceProvider services, string appId, byte[] before, byte[] after, CancellationToken cancel)
+    {
+        if (AdoptedAppServing.UsesRecords(after)) return true;
+        if (!AdoptedAppServing.UsesRecords(before) && !RecordLists.KeepsInStorage(Encoding.UTF8.GetString(after))) return true;
+        var app = await services.GetRequiredService<OpenApps>().GetAsync(appId).ConfigureAwait(false);
+        return await app.Records.ShareAsync(cancel).ConfigureAwait(false) is null;
+    }
+
+    /// <summary>
     /// Sends <paramref name="appId"/>'s code as it now is to the company server it is shared on, when it is: the pages people have
     /// open there learn of the new revision. When the server does not take it, the share notes so, and it is sent again later.
     /// </summary>
