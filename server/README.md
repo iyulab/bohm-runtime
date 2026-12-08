@@ -4,8 +4,9 @@ To use Bohm applications together with colleagues on the same company network, p
 runtime that runs in Bohm on people's computers, and **needs no internet**. Colleagues open shared applications in a
 browser, with nothing to install. (Korean: [README.ko.md](README.ko.md).)
 
-**You need**: a company server running Docker (Linux, x64 or arm64), the file `bohm-server-<version>-<amd64|arm64>.tar`,
-and (recommended) your organization's certificate and key (PEM).
+**You need**: a company server running Docker (Linux, x64 or arm64), the file `bohm-server-<version>-<amd64|arm64>.tar`
+(from the [Bohm releases](https://github.com/iyulab/bohm-releases/releases/latest), with the same version as your
+Bohm; check it against the `.sha256` beside it), and (recommended) your organization's certificate and key (PEM).
 
 1. **Load the image**: `docker load -i bohm-server-<version>-amd64.tar`
 2. **Start it** — it starts again by itself when the server restarts; data stays in the named volume `bohm-data`:

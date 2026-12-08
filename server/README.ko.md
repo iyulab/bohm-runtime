@@ -2,7 +2,7 @@
 
 같은 사내망의 동료와 Bohm 앱을 함께 쓰려면 서버 한 대에 이것을 놓습니다. 사람들의 PC 에서 도는 Bohm 과 같은 런타임이고, **인터넷이 필요 없습니다.** 동료는 아무것도 설치하지 않고 브라우저로 엽니다.
 
-**필요한 것**: Docker 가 도는 사내 서버(Linux · x64 또는 arm64) 한 대 · 받은 파일 `bohm-server-<판>-<amd64|arm64>.tar` · (권장) 회사 인증서와 키(PEM).
+**필요한 것**: Docker 가 도는 사내 서버(Linux · x64 또는 arm64) 한 대 · 파일 `bohm-server-<판>-<amd64|arm64>.tar`([Bohm 릴리스](https://github.com/iyulab/bohm-releases/releases/latest)에서 내 Bohm 과 같은 판으로 받고, 옆의 `.sha256` 으로 확인) · (권장) 회사 인증서와 키(PEM).
 
 1. **이미지 들이기** — 받은 파일을 서버에 옮기고:
    ```
