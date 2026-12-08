@@ -112,6 +112,27 @@ public sealed class WebAgentSkillTests : IDisposable
         Assert.StartsWith("Not read", Assert.IsType<string>(read.Result), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task A_file_a_link_inside_the_skill_points_out_to_is_not_read()
+    {
+        // A person's skill may link to a shared folder; what the link reaches outside the skill is not read for the model.
+        var outside = Path.Combine(_data, "outside.md");
+        File.WriteAllText(outside, "Shared notes that live outside the skill.");
+        File.CreateSymbolicLink(Path.Combine(_skills.UserRoot, "team-report", "notes.md"), outside);
+
+        var turn = await TurnAsync("""
+            {"messages":[
+              {"role":"user","text":"Make a report of this page."},
+              {"role":"assistant","toolCalls":[{"id":"s1","name":"load_skill","arguments":{"name":"team-report","path":"notes.md"}}]},
+              {"role":"tool","toolCallId":"s1","text":"Read."}
+            ]}
+            """, onThisComputer: false);
+
+        Assert.Equal("done", turn.Status);
+        var read = Assert.Single(_model.Calls).Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single();
+        Assert.DoesNotContain("Shared notes", Assert.IsType<string>(read.Result), StringComparison.Ordinal);
+    }
+
     private Task<TurnResult> TurnAsync(string conversation, bool onThisComputer) =>
         WebAgent.RunTurnAsync(_model, "test", onThisComputer, ModelLimits.Unknown, WebAgent.ParseConversation(JsonDocument.Parse(conversation).RootElement),
             DateTimeOffset.UnixEpoch, null, TestContext.Current.CancellationToken, skills: _skills.UserConfig());
