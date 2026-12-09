@@ -84,6 +84,16 @@
   </ItemGroup>
 
   <!--
+    Reading documents a web question downloaded or the person chose — Word, Excel, PowerPoint, PDF and HWP — into
+    text on this computer, with no network: native parsers, one per format family, each loaded from runtimes/<rid>/native.
+  -->
+  <ItemGroup>
+    <PackageReference Include="undoc" Version="0.29.0" />
+    <PackageReference Include="unpdf" Version="0.55.1" />
+    <PackageReference Include="unhwp" Version="0.24.1" />
+  </ItemGroup>
+
+  <!--
     A speech model on this computer turning applications' recordings into text (Whisper ONNX), on the native ONNX
     Runtime shipped with the runtime: referenced directly so its native library comes along (the model library takes
     only the managed part and would otherwise fetch the native one at first use), and kept out of the single file so it
@@ -110,6 +120,19 @@
       <!-- The import libraries are for linking against it, not for running. -->
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
         Condition="'%(Extension)' == '.lib' And $([System.String]::Copy('%(Filename)').StartsWith('onnxruntime'))" />
+    </ItemGroup>
+  </Target>
+
+  <!--
+    The document parsers' native libraries stay out of the single file too, beside the executable: extracted from it at
+    first use they would land in a temporary folder unsigned, where a notarized macOS runtime does not load them; beside it
+    they are signed with the rest.
+  -->
+  <Target Name="KeepDocumentParsersBesideTheExecutable" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Update="@(ResolvedFileToPublish)"
+        Condition="('%(Extension)' == '.dll' Or '%(Extension)' == '.dylib' Or '%(Extension)' == '.so') And ('%(Filename)' == 'undoc' Or '%(Filename)' == 'unpdf' Or '%(Filename)' == 'unhwp' Or '%(Filename)' == 'libundoc' Or '%(Filename)' == 'libunpdf' Or '%(Filename)' == 'libunhwp')"
+        ExcludeFromSingleFile="true" />
     </ItemGroup>
   </Target>
 
