@@ -45,12 +45,12 @@
        reads before a value is set, files from another host. The host carries it for the authoring layer it loads, which
        ships no dependencies of its own; its findings go back to the model that wrote the page instead of reaching the person. -->
   <ItemGroup>
-    <PackageReference Include="PageAssay" Version="0.3.0-local.1" /><!-- TODO(upstream): the published PageAssay 0.3.0 in place of this local build -->
+    <PackageReference Include="PageAssay" Version="0.3.0" />
   </ItemGroup>
 
   <!-- Each application on its own origin: security profile, injection, the storage channel, previews, ports. -->
   <ItemGroup>
-    <PackageReference Include="LocalOrigin.AspNetCore" Version="0.8.1" />
+    <PackageReference Include="LocalOrigin.AspNetCore" Version="0.8.2" />
     <PackageReference Include="TauriKit.Sidecar.Loopback.AspNetCore" Version="0.36.0" />
     <!-- The Windows Credential Manager entries a tauri-kit shell shares (Credentials/WindowsCredentialVault.cs). -->
     <PackageReference Include="TauriKit.Credentials" Version="0.36.0" />
