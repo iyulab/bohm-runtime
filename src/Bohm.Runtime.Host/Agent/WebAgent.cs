@@ -51,6 +51,9 @@ internal static class WebAgent
         AIFunctionFactory.CreateDeclaration("read_page",
             "Reads one open tab: its title, address, the text the person selected, and the page's main text from its top, whatever is in view. A long page comes in parts: the end of a part says where to go on with from. Read only the tabs the person's request is about: what you read is sent to the AI that answers.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id, from list_tabs or from the question."},"from":{"type":"integer","description":"Where to go on reading a long page, as the end of the last part says (optional)."}},"required":["tab"]}""")),
+        AIFunctionFactory.CreateDeclaration("read_data",
+            "Reads the data an open tab already holds — the tables in its own scripts and in the responses it received since it opened — including rows a list or grid keeps off screen. Without table it lists the tables found, best match to the screen first, each with a key, its columns and how many rows it has; with table set to a key it returns rows from offset (at most 200 at a time) and says how many there are in all. It only reads: nothing on the page changes. What you read is sent to the AI that answers, as with read_page.",
+            JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id, from list_tabs or from the question."},"table":{"type":"string","description":"A table's key from the list read_data gave (optional — without it, the list)."},"offset":{"type":"integer","description":"The first row to return, counted from 0 (optional)."},"limit":{"type":"integer","description":"How many rows to return, at most 200 (optional — 50)."}},"required":["tab"]}""")),
         AIFunctionFactory.CreateDeclaration("snapshot_page",
             "Lists what can be clicked or filled in one open tab, each with a ref (e1, e2, ...). An element keeps its ref while it stays on the page; the ref of an element no longer listed does not work.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id."}},"required":["tab"]}""")),
@@ -208,6 +211,9 @@ internal static class WebAgent
         Text you write beside a tool call is shown to the person while you work. If you write any, make it one short line
         on what you are about to do for them; never notes to yourself or a check of whether a step worked (not "the form
         is sent if the page says sent") — what happened goes in your answer.
+        To read the rows of a list, a table or search results — above all one that shows a few rows at a time or comes in
+        pages — call read_data for that tab first: it gives every row the page already holds, a part at a time, without
+        clicking or scrolling. Click through pages or scroll to read rows only when it finds no table with them.
         To open a site or search the web, call navigate — never tell the person you cannot open a tab.
         When the question is only one or more addresses with nothing asked, the person wants them opened: call navigate
         for each, with no tab, so each opens in a tab of its own, then say in one line each what the page is. Do not ask
