@@ -263,6 +263,7 @@ public static class RuntimeHost
         builder.Services.AddSingleton<Extensions.AppMcp>();
         builder.Services.AddSingleton<Extensions.ApprovalBook>();
         builder.Services.AddSingleton<Llm.AgentModel>();
+        builder.Services.AddSingleton<Agent.RunningTurns>();
         builder.Services.AddSingleton<Llm.ImageInput>();
         builder.Services.AddSingleton<Sharing.CompanyServerClient>();
         builder.Services.AddHttpClient(Sharing.CompanyServerClient.ClientName, client => client.Timeout = TimeSpan.FromSeconds(5))

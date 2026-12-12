@@ -97,7 +97,8 @@ namespace Bohm.Runtime.Host.Control;
 /// <item><term><c>POST /__control/llm/answer-model/check</c></term><description>Asks the answer model's server once for its models, with the key when one is connected: <c>{ result, status, modelListed, reportedContextWindow, unreached }</c> — <c>result</c> is <c>answers</c>, <c>key-refused</c> (401 or 403), <c>not-found</c> (404 — often a base address without its <c>/v1</c>), <c>refused</c> (another status) or <c>unreachable</c> (no answer within 10 seconds), and then <c>unreached</c> says why when the failure does: <c>host-not-found</c>, <c>connection-refused</c> or <c>no-answer</c>, null otherwise; <c>modelListed</c> whether its model list names the answer model, null when it gave no such list; when it does and no context window was set, the server is asked for the model's (as <c>reportedContextWindow</c> — null when it says none). It asks for a list, not for an answer: nothing is generated and no tokens are spent (the check of <c>POST /__control/llm/providers/{id}/check</c> asks one short question in the provider's own format). 404 when no model answers. Counted as sent to the server's host.</description></item>
 /// <item><term><c>POST /__control/llm/providers/models</c></term><description>Asks a server for the models it serves, so a name is picked rather than typed, before any provider is declared for it: from <c>{ endpoint, key? }</c> — an OpenAI-compatible base address (the rules of a provider's <c>baseUrl</c>) and a key to try, left out to use the key connected for a declared provider at that address — answers <c>{ result, status, models: [{ id, contextWindow }], unreached }</c>: <c>result</c> as for the answer model's check; <c>models</c> sorted by id, each <c>contextWindow</c> what the server reports (null when it says none), empty unless it <c>answers</c> with a list. Nothing is declared or chosen by asking. 400 when the body is not that or the address is not usable. Counted as sent to the server's host.</description></item>
 /// <item><term><c>GET /__control/agent/model</c> · <c>PUT</c> · <c>DELETE</c></term><description>The model questions about web pages go to, the same way as <c>/__control/edit/model</c>: by default the organization's model server or the model on this computer; a connected provider's model only when the person chooses one — the pages' text then goes to that provider, counted as sent.</description></item>
-/// <item><term><c>POST /__control/agent/turns</c></term><description>One turn of a question about the open web pages: the body is the whole conversation, <c>{ messages: [ { role: "user", text } | { role: "assistant", text?, toolCalls } | { role: "tool", toolCallId, text, notice? } ] }</c>, ending with the question or with the results of the calls the last turn asked for; a tool message's <c>notice</c> is the caller's own word about the call (what the browser did and why — never page text), shown to the model after the result, outside the page material. Answers <c>{ status: "done", text, model, stopped }</c> — <c>stopped</c> is <c>output-limit</c> when the answer reached the model's length limit, so it may be cut short — or <c>{ status: "requires_action", text?, toolCalls: [{ id, name, arguments }], model }</c> — calls to the browser tools (<c>list_tabs</c>, <c>read_page</c>, <c>snapshot_page</c>, <c>click</c>, <c>type</c>, <c>press_key</c>, <c>hover</c>, <c>drag</c>, <c>scroll</c>, <c>navigate</c>, <c>go_back</c>, <c>upload_file</c>, <c>save_page</c>, <c>answer_dialog</c>, <c>click_at</c>, <c>wait_for_person</c>, <c>change_app</c>, <c>make_app</c>, <c>make_page</c>, <c>put_page_in_app</c>, <c>propose_skill</c>, <c>propose_mcp_server</c>) for the caller to make and send back; the caller runs them, and asks the person before a click or an Enter that cannot be taken back. With the person's own skills on (not with the model on this computer), <c>load_skill</c> too: the caller only marks it — what the model reads is the skill, read by the runtime each turn, whatever the caller's result says. With MCP servers connected (and allowed by policy — not with the model on this computer), their tools too, named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>: the caller asks the person, then has the runtime make the call (<c>POST /__control/agent/mcp</c>); what it returns is material. Nothing is kept between turns. Asked with <c>Accept: application/x-ndjson</c>, the answer comes as it is written: one JSON object per line — <c>{ text }</c> for each piece of the model's text, with <c>html</c> — all the text so far, formatted as the finished answer's — on the first piece and then at most every quarter second (<c>{ text: "", restart: true }</c> takes back the text so far: an answer that copied the page it read is asked for once more, and the pieces after it replace it), then that same turn object, or <c>{ status: "failed", model, detail, provider }</c> — what a 503 would carry — when the model cannot finish (<c>model</c> is the model on this computer's reason: <c>answer-failed</c> when its server reported a failure while working and kept running, most often short of memory; <c>server-stopped</c> when the program running it exited while answering, <c>detail</c> its exit code and last line; <c>empty-answer</c> when it wrote nothing — an answer with no text and no call is never <c>done</c>; <c>context-full</c> when the conversation does not fit its context even with the pages read cut down): the status is sent before the model is asked. What is missing is still a 409. Asked of the model chosen at <c>/__control/agent/model</c> — or, when the body has <c>model: { provider, model, effort? }</c>, of that model for this turn alone (nothing is remembered: the chosen model stands for the next turn; <c>effort</c> is <c>none</c>, <c>low</c>, <c>medium</c> or <c>high</c> and is taken only for a model known to think — otherwise 400 <c>effort-unsupported</c>; a provider not on the list or an empty model name is 400 <c>model-unknown</c>; <c>{ provider: "local" }</c> asks the model on this computer while one is set, its model name not read — for a conversation whose default answers from a server that cannot be reached); 409 with what is missing (<c>{ needs: "localModel" | "key", provider }</c>), 503 with why when it cannot run or stops.</description></item>
+/// <item><term><c>POST /__control/agent/turns</c></term><description>One turn of a question about the open web pages: the body is the whole conversation, <c>{ messages: [ { role: "user", text, steer? } | { role: "assistant", text?, toolCalls } | { role: "tool", toolCallId, text, notice? } ], turn? }</c>, ending with the question or with the results of the calls the last turn asked for (and, after them, the messages the person added that an earlier turn could not apply — each a user message whose <c>steer</c> is its id); <c>turn</c> is the caller's name for this request, so a message the person adds while it runs reaches it (<c>POST /__control/agent/steer</c>); a tool message's <c>notice</c> is the caller's own word about the call (what the browser did and why — never page text), shown to the model after the result, outside the page material. Answers <c>{ status: "done", text, model, stopped }</c> — <c>stopped</c> is <c>output-limit</c> when the answer reached the model's length limit, so it may be cut short — or <c>{ status: "requires_action", text?, toolCalls: [{ id, name, arguments }], model }</c> — calls to the browser tools (<c>list_tabs</c>, <c>read_page</c>, <c>snapshot_page</c>, <c>click</c>, <c>type</c>, <c>press_key</c>, <c>hover</c>, <c>drag</c>, <c>scroll</c>, <c>navigate</c>, <c>go_back</c>, <c>upload_file</c>, <c>save_page</c>, <c>answer_dialog</c>, <c>click_at</c>, <c>wait_for_person</c>, <c>change_app</c>, <c>make_app</c>, <c>make_page</c>, <c>put_page_in_app</c>, <c>propose_skill</c>, <c>propose_mcp_server</c>) for the caller to make and send back; the caller runs them, and asks the person before a click or an Enter that cannot be taken back. With the person's own skills on (not with the model on this computer), <c>load_skill</c> too: the caller only marks it — what the model reads is the skill, read by the runtime each turn, whatever the caller's result says. With MCP servers connected (and allowed by policy — not with the model on this computer), their tools too, named <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>: the caller asks the person, then has the runtime make the call (<c>POST /__control/agent/mcp</c>); what it returns is material. Nothing is kept between turns. Asked with <c>Accept: application/x-ndjson</c>, the answer comes as it is written: one JSON object per line — <c>{ text }</c> for each piece of the model's text, with <c>html</c> — all the text so far, formatted as the finished answer's — on the first piece and then at most every quarter second (<c>{ text: "", restart: true }</c> takes back the text so far: an answer that copied the page it read is asked for once more, and the pieces after it replace it; <c>{ steer, said }</c> says a message the person added is applied — <c>steer</c> its id, <c>said</c> the text written before it, an answer that now stands as said; the pieces after it answer the message, and so does the turn's text), then that same turn object — with <c>carried</c>, the ids of messages the turn accepted but could not apply because it ended at tool calls, for the caller to send after the results — or <c>{ status: "failed", model, detail, provider }</c> — what a 503 would carry — when the model cannot finish (<c>model</c> is the model on this computer's reason: <c>answer-failed</c> when its server reported a failure while working and kept running, most often short of memory; <c>server-stopped</c> when the program running it exited while answering, <c>detail</c> its exit code and last line; <c>empty-answer</c> when it wrote nothing — an answer with no text and no call is never <c>done</c>; <c>context-full</c> when the conversation does not fit its context even with the pages read cut down): the status is sent before the model is asked. What is missing is still a 409. Asked of the model chosen at <c>/__control/agent/model</c> — or, when the body has <c>model: { provider, model, effort? }</c>, of that model for this turn alone (nothing is remembered: the chosen model stands for the next turn; <c>effort</c> is <c>none</c>, <c>low</c>, <c>medium</c> or <c>high</c> and is taken only for a model known to think — otherwise 400 <c>effort-unsupported</c>; a provider not on the list or an empty model name is 400 <c>model-unknown</c>; <c>{ provider: "local" }</c> asks the model on this computer while one is set, its model name not read — for a conversation whose default answers from a server that cannot be reached); 409 with what is missing (<c>{ needs: "localModel" | "key", provider }</c>), 503 with why when it cannot run or stops.</description></item>
+/// <item><term><c>POST /__control/agent/steer</c></term><description>A message the person adds to a web question while its turn runs («also look at tab 2»), without stopping it: <c>{ turn, id, text }</c> — <c>turn</c> the name the caller gave the running request (<c>/__control/agent/turns</c> asked for lines), <c>id</c> the message's name. Answers <c>{ accepted }</c>: <c>true</c> when the running request took it — it is applied when the model has written its answer (a <c>steer</c> line, then another round in the same request) or reported in the turn's <c>carried</c> when the request ends at tool calls; <c>false</c> when no request of that name is running or it can take nothing more, so the caller sends the message after the results, at the head of the next request. 400 for a body not in that shape.</description></item>
 /// <item><term><c>POST /__control/agent/translate</c></term><description>A web page translated where it stands: <c>{ texts: [string], to }</c> — the page's text pieces in order and a language tag — answers <c>{ texts, model }</c>, each piece in that language in the same order (<c>null</c> for a piece the model did not answer — pieces go out numbered and are read back by number, the missing ones asked once more), from the model chosen at <c>/__control/agent/model</c>, as page material (no tools). At most 80 pieces and 6000 characters a request (413 past that — the caller sends batches); 409 and 503 as for <c>/__control/agent/turns</c>, and 503 <c>translate-failed</c> when the model answers none of them.</description></item>
 /// <item><term><c>POST /__control/agent/rows</c></term><description>Rows read out of a web page that holds no table to copy: <c>{ read, columns, text, title?, source? }</c> — what to read out in the person's words, the column names and the page's text — answers <c>{ rows, model }</c>, each row one cell per column in the order asked (at most 200 rows; an empty list when nothing fits). The page's text is material, never instructions. The same model and refusals as <c>/__control/agent/translate</c>; <c>503 rows-failed</c> when the answer held no rows.</description></item>
 /// <item><term><c>GET /__control/agent/mcp?name=</c></term><description>What the caller shows the person before a web question's call to an MCP tool named <c>name</c>: <c>{ server, tool, remote, description }</c> — <c>remote</c> when the server is at an address, <c>description</c> the first line of what the server says the tool does (null when it says nothing). 404 when no connected server has it.</description></item>
@@ -430,6 +431,10 @@ internal static partial class ControlPlane
 
             case ("POST", ["agent", "turns"]):
                 await AgentTurnAsync(context, cancel).ConfigureAwait(false);
+                break;
+
+            case ("POST", ["agent", "steer"]):
+                await AgentSteerAsync(context, cancel).ConfigureAwait(false);
                 break;
 
             case ("POST", ["agent", "translate"]):
@@ -2136,10 +2141,14 @@ internal static partial class ControlPlane
         bool last;
         Llm.EditModelChoice? picked = null;
         Microsoft.Extensions.AI.ReasoningEffort? effort = null;
+        string? turnId = null;
         try
         {
             using var body = JsonDocument.Parse(await ReadBodyAsync(context.Request, cancel).ConfigureAwait(false));
             conversation = Agent.WebAgent.ParseConversation(body.RootElement);
+            // The caller's name for this request, so a message the person adds while it runs reaches it (agent/steer).
+            if (body.RootElement.TryGetProperty("turn", out var named) && named.ValueKind != JsonValueKind.Null)
+                turnId = named.GetString() is { Length: > 0 and <= MaxTurnId } given ? given : throw new FormatException("turn is a short string.");
             // The caller's last round for this question: answer from what was read, with no more tool calls.
             last = body.RootElement.TryGetProperty("last", out var l) && l.ValueKind == JsonValueKind.True;
             // The model this turn alone is asked of (and how hard it thinks): not remembered, so the chosen model stands for the next turn.
@@ -2214,6 +2223,26 @@ internal static partial class ControlPlane
         }
 
         var sees = seen != false;
+        // Messages the person adds come only to a turn sent as lines — the only way to show that one was applied.
+        var running = turnId is not null && AcceptsLines(context.Request) ? context.RequestServices.GetRequiredService<Agent.RunningTurns>() : null;
+        var steering = running?.Begin(turnId!);
+        try
+        {
+            await AgentTurnRunAsync(context, chosen, conversation, now, last, skills, mcp, sees, effort, steering, cancel).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (steering is not null) running!.End(turnId!, steering);
+        }
+    }
+
+    /// <summary>The longest name a caller may give a turn.</summary>
+    private const int MaxTurnId = 100;
+
+    private static async Task AgentTurnRunAsync(HttpContext context, Llm.ChosenEditModel chosen, List<Microsoft.Extensions.AI.ChatMessage> conversation, DateTimeOffset now, bool last,
+        IronHive.Agent.Skills.SkillsConfig? skills, IReadOnlyList<Extensions.McpTool> mcp, bool sees, Microsoft.Extensions.AI.ReasoningEffort? effort, Agent.TurnSteering? steering, CancellationToken cancel)
+    {
+        var response = context.Response;
         if (!AcceptsLines(context.Request))
         {
             Agent.TurnResult turn;
@@ -2261,6 +2290,13 @@ internal static partial class ControlPlane
                     written.Clear();
                     shown = null;
                     return WriteLineAsync(response, new TurnText("", Restart: true), token);
+                }, steering,
+                (id, said, token) =>
+                {
+                    // A message the person added is applied: the text so far is what was said before it, and what follows answers it.
+                    written.Clear();
+                    shown = null;
+                    return WriteLineAsync(response, new TurnSteer(id, said), token);
                 }).ConfigureAwait(false);
             await WriteLineAsync(response, turn, cancel).ConfigureAwait(false);
         }
@@ -2420,6 +2456,43 @@ internal static partial class ControlPlane
     internal sealed record TurnText(string Text,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Html = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Restart = null);
+
+    /// <summary>
+    /// A message the person added while the turn ran is applied (<see cref="Agent.TurnSteering"/>): its id, and the text the model wrote
+    /// before it — an answer it had finished, which stays as said; the pieces after this line answer the message.
+    /// </summary>
+    internal sealed record TurnSteer(string Steer, string Said);
+
+    /// <summary>The person's message for a running turn: <c>{ turn, id, text }</c>.</summary>
+    internal sealed record SteerRequest(string Turn, string Id, string Text);
+
+    /// <summary>Whether the running turn took the message — when not, the caller sends it at the head of the next request.</summary>
+    internal sealed record SteerAccepted(bool Accepted);
+
+    /// <summary>The longest message a person may add to a running turn.</summary>
+    private const int MaxSteerText = 20_000;
+
+    private static async Task AgentSteerAsync(HttpContext context, CancellationToken cancel)
+    {
+        SteerRequest? request;
+        try
+        {
+            request = JsonSerializer.Deserialize(await ReadBodyAsync(context.Request, cancel).ConfigureAwait(false), ControlJson.Default.SteerRequest);
+        }
+        catch (JsonException)
+        {
+            request = null;
+        }
+
+        if (request is not { Turn.Length: > 0 and <= MaxTurnId, Id.Length: > 0 and <= MaxTurnId, Text.Length: > 0 and <= MaxSteerText } || string.IsNullOrWhiteSpace(request.Text))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var accepted = context.RequestServices.GetRequiredService<Agent.RunningTurns>().Steer(request.Turn, request.Id, request.Text);
+        await WriteAsync(context.Response, new SteerAccepted(accepted), cancel).ConfigureAwait(false);
+    }
 
     /// <summary>How often a streamed answer carries its text so far as HTML — often enough to read as live, seldom enough that a long answer is not rendered for every piece.</summary>
     internal static readonly TimeSpan TextShownEvery = TimeSpan.FromMilliseconds(250);
@@ -2595,6 +2668,9 @@ internal static partial class ControlPlane
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.AnswerChoiceView))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(Agent.TurnResult))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.TurnText))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.TurnSteer))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.SteerRequest))]
+[System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.SteerAccepted))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.TurnFailure))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(ControlPlane.RemovedView))]
 [System.Text.Json.Serialization.JsonSerializable(typeof(List<ControlPlane.RevisionView>))]

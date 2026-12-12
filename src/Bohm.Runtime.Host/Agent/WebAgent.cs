@@ -21,8 +21,13 @@ internal sealed record HostToolCall(string Id, string Name, JsonElement Argument
 /// </summary>
 /// <param name="Stopped"><c>output-limit</c> when the answer reached the model's length limit before it finished, so it may be cut short; otherwise <see langword="null"/>.</param>
 /// <param name="Usage">The tokens the turn's model calls came to, as the provider reported — left out when it reported none.</param>
+/// <param name="Carried">
+/// The ids of the messages the person added while the turn ran (<see cref="TurnSteering"/>) that it accepted but did not apply —
+/// the model was writing tool calls, and the request ended at them: the host sends them after the results. Left out when none.
+/// </param>
 internal sealed record TurnResult(string Status, string? Text, IReadOnlyList<HostToolCall> ToolCalls, string Model, string? Stopped = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Llm.ModelUse? Usage = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Llm.ModelUse? Usage = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Carried = null)
 {
     /// <summary>The text as HTML to show (<see cref="Adoption.AnswerMarkdown"/>) — nothing in it runs or loads.</summary>
     public string? Html => Text is { Length: > 0 } text ? Adoption.AnswerMarkdown.ToHtml(text) : null;
@@ -347,10 +352,28 @@ internal static class WebAgent
     /// </param>
     /// <param name="sees">Whether the model takes pictures in (<see cref="Llm.ImageInput"/>): <c>look</c> is declared only then.</param>
     /// <param name="effort">How much the model thinks, when the caller asked for a level for this turn; otherwise thinking is left off as before.</param>
+    /// <param name="steering">Where the person's messages added while this turn runs arrive (<see cref="TurnSteering"/>), or nothing.</param>
+    /// <param name="onSteer">
+    /// A message the person added is applied — the model answers it from here on: its id, and the text written before it (an answer
+    /// the model had finished, which the message now follows; empty for a message the host sent after tool results). The text that
+    /// follows, and the turn's own <see cref="TurnResult.Text"/>, are what the model wrote after it.
+    /// </param>
     public static async Task<TurnResult> RunTurnAsync(IChatClient model, string modelName, bool onThisComputer, ModelLimits limits, IReadOnlyList<ChatMessage> conversation,
         DateTimeOffset now, Func<string, CancellationToken, Task>? onText, CancellationToken cancellationToken, bool last = false, SkillsConfig? skills = null, IReadOnlyList<Extensions.McpTool>? mcp = null,
-        bool sees = false, ReasoningEffort? effort = null, Func<CancellationToken, Task>? onRestart = null)
+        bool sees = false, ReasoningEffort? effort = null, Func<CancellationToken, Task>? onRestart = null, TurnSteering? steering = null,
+        Func<string, string, CancellationToken, Task>? onSteer = null)
     {
+        // Messages the person added that an earlier request could not apply come after the tool results: applied as this one starts.
+        if (onSteer is not null)
+        {
+            var tail = conversation.Count;
+            while (tail > 0 && conversation[tail - 1].Role == ChatRole.User) tail--;
+            foreach (var added in conversation.Skip(tail))
+            {
+                if (TurnSteering.IdOf(added) is { } id) await onSteer(id, "", cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         var systemPrompt = SystemPrompt + "\n" + Now(now);
         var loader = onThisComputer || skills is null ? null : SkillsLoader.Create(skills);
         if (loader?.Contributor.GetInstructions() is { Length: > 0 } catalog) systemPrompt += "\n\n" + catalog + "\n" + SkillsNote;
@@ -386,8 +409,10 @@ internal static class WebAgent
         // A call the model wrote as text (an open model whose server's parser missed it) becomes the call it meant —
         // otherwise the turn ends as answered with the markup for an answer and the work undone. On the last round,
         // which allows no call, such markup is dropped from the answer instead.
+        // The tool pipeline in place of bare function invocation: a message the person adds (Steer) ends the round at the next tool
+        // boundary instead of waiting for the request to end. It is empty — the host's results go through HostResults on the way in.
         var client = model.AsBuilder()
-            .UseFunctionInvocation(configure: invoking => invoking.MaximumIterationsPerRequest = MaxRounds)
+            .UseToolInvocationPipeline(StepPipeline, invoking => invoking.MaximumIterationsPerRequest = MaxRounds)
             // A tool whose name a provider refuses (an MCP tool called «message.send») goes out under an alias, and its call comes back by its name —
             // otherwise the provider refuses the whole request and no turn can use that connector.
             .UseToolNameAlias()
@@ -467,17 +492,34 @@ internal static class WebAgent
             // The last chunk carries the turn's record: why the model stopped, and what the turn added to the
             // conversation — the question that started it (none for a continuation), then the model's messages.
             IReadOnlyList<ChatMessage> added = [];
-            await foreach (var chunk in chunks.ConfigureAwait(false))
+            steering?.Attach(turn);
+            try
             {
-                if (chunk.Turn is { } record)
+                await foreach (var chunk in chunks.ConfigureAwait(false))
                 {
-                    cutShort = record.StopReason == TurnStopReason.OutputLimit;
-                    added = record.Messages;
-                    use = Llm.ModelUse.Of(record);
+                    if (chunk.SteerApplied is { } steer)
+                    {
+                        // The answer written so far was finished before the person's message: it stays as said, and what follows answers the message.
+                        var id = steering?.Applied(steer) ?? TurnSteering.IdOf(steer);
+                        var before = written.ToString();
+                        written.Clear();
+                        if (id is not null && onSteer is not null) await onSteer(id, before, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (chunk.Turn is { } record)
+                {
+                        cutShort = record.StopReason == TurnStopReason.OutputLimit;
+                        added = record.Messages;
+                        use = Llm.ModelUse.Of(record);
+                    }
+                    if (chunk.TextDelta is not { Length: > 0 } delta) continue;
+                    written.Append(delta);
+                    if (onText is not null) await onText(delta, cancellationToken).ConfigureAwait(false);
                 }
-                if (chunk.TextDelta is not { Length: > 0 } delta) continue;
-                written.Append(delta);
-                if (onText is not null) await onText(delta, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                steering?.Detach();
             }
 
             return ([.. added.Skip(asked ? 1 : 0)], guarded);
@@ -500,8 +542,9 @@ internal static class WebAgent
         // to say instead of one that failed.
         if (text is null && pending.Count == 0 && !cutShort && !produced.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Any())
             throw new EmptyAnswerException();
-        return pending.Count > 0 ? new("requires_action", text, pending, modelName, Usage: use)
-            : new("done", text ?? "", [], modelName, cutShort ? Llm.ProposalFailedException.OutputLimit : null, use);
+        var carried = steering?.End() is { Count: > 0 } left ? left : null;
+        return pending.Count > 0 ? new("requires_action", text, pending, modelName, Usage: use, Carried: carried)
+            : new("done", text ?? "", [], modelName, cutShort ? Llm.ProposalFailedException.OutputLimit : null, use, carried);
     }
 
     /// <summary>Whether the model's messages hold a call for the host to make.</summary>
@@ -571,6 +614,12 @@ internal static class WebAgent
     /// conversation comes back each turn, so every result in it is put through, not only the ones since the last turn.
     /// </summary>
     private static readonly ToolInvocationPipeline HostResults = new([], [new ToolResultGuardMiddleware(PageMaterialGuard.Instance)]);
+
+    /// <summary>
+    /// The tool pipeline of a turn's requests: nothing in it — no tool runs in the runtime (the host runs them, and their results go
+    /// through <see cref="HostResults"/>), so no guard of its own; it is there so a round ends at a tool boundary for a message the person adds.
+    /// </summary>
+    private static readonly ToolInvocationPipeline StepPipeline = new([], []);
 
     private static async Task<IReadOnlyList<ChatMessage>> GuardToolResultsAsync(IReadOnlyList<ChatMessage> conversation, SkillsLoader? skills, CancellationToken cancellationToken)
     {
@@ -681,10 +730,10 @@ internal static class WebAgent
     }
 
     /// <summary>
-    /// Reads the conversation the host sends: <c>{ messages: [ { role: "user", text } |
+    /// Reads the conversation the host sends: <c>{ messages: [ { role: "user", text, steer? } |
     /// { role: "assistant", text?, toolCalls: [{ id, name, arguments }] } | { role: "tool", toolCallId, text, notice?, image?, imageType? } ] }</c> —
-    /// <c>image</c> is a picture the tool returned (base64; <c>imageType</c> defaults to <c>image/jpeg</c>), of which the latest goes to the model.
-    /// It must end with the person's question or with tool results. What a tool returned is kept as sent — <see cref="PageMaterialGuard"/> marks it when the turn runs.
+    /// <c>image</c> is a picture the tool returned (base64; <c>imageType</c> defaults to <c>image/jpeg</c>), of which the latest goes to the model;
+    /// <c>steer</c> names a message the person added while the turn ran (<see cref="TurnSteering"/>). It must end with the person's question or with tool results. What a tool returned is kept as sent — <see cref="PageMaterialGuard"/> marks it when the turn runs.
     /// </summary>
     /// <exception cref="FormatException">The conversation is not in that shape.</exception>
     public static List<ChatMessage> ParseConversation(JsonElement root)
@@ -701,7 +750,10 @@ internal static class WebAgent
             switch (role)
             {
                 case "user" when !string.IsNullOrWhiteSpace(text):
-                    conversation.Add(new ChatMessage(ChatRole.User, text));
+                    // A message the person added while the turn ran (named by the host), sent after the results its request ended at.
+                    conversation.Add(message.TryGetProperty("steer", out var s) && s.ValueKind == JsonValueKind.String && s.GetString() is { Length: > 0 } steer
+                        ? TurnSteering.Message(steer, text)
+                        : new ChatMessage(ChatRole.User, text));
                     break;
                 case "assistant":
                     var contents = new List<AIContent>();
