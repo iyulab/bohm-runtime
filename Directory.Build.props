@@ -4,4 +4,11 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AnalysisLevel>latest-recommended</AnalysisLevel>
   </PropertyGroup>
+
+  <!-- Only the two projects under src/ can be packed (each sets IsPackable), for modules that load into the host and compile
+       against it. Whoever packs passes the version (-p:Version=...). -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IncludeContentInPack>false</IncludeContentInPack>
+  </PropertyGroup>
 </Project>
