@@ -442,17 +442,26 @@ internal static class WebAgent
         var cutShort = false;
         Llm.ModelUse? use = null;
         var sent = conversation;
+        var original = conversation;
+        var refusals = new List<OverflowPoint>(MaxCuts);
         IList<ChatMessage> produced;
-        try
+        while (true)
         {
-            (produced, conversation) = await StreamAsync(sent).ConfigureAwait(false);
-        }
-        catch (ContextOverflowException refused) when (written.Length == 0 && Shortened(sent, refused) is { } shorter)
-        {
-            // Too long for the model's context because of the pages read: the same turn once more with
-            // their text cut by as much as did not fit. A second refusal stands.
-            sent = shorter;
-            (produced, conversation) = await StreamAsync(shorter).ConfigureAwait(false);
+            try
+            {
+                (produced, conversation) = await StreamAsync(sent).ConfigureAwait(false);
+                break;
+            }
+            catch (ContextOverflowException refused) when (written.Length == 0 && refusals.Count < MaxCuts
+                && refused is { ContextWindow: { } window, RequestTokens: { } requested } && requested > window)
+            {
+                // Too long for the model's context because of the pages read: the same turn once more with their text cut to
+                // what fits. A refusal of the cut request says by how much the first guess missed, and the cut is made once
+                // more from both refusals; a third refusal stands.
+                refusals.Add(new OverflowPoint(MaterialLength(sent), requested));
+                if (Shortened(original, window, refusals) is not { } shorter) throw;
+                sent = shorter;
+            }
         }
 
         // An answer that is the page it read, written back out, is asked for once more (see CopiedAnswer). The text
@@ -569,17 +578,61 @@ internal static class WebAgent
     /// <summary>A page text shorter than this is not worth cutting.</summary>
     private const int SmallestCutPage = 1000;
 
+    /// <summary>How many times a turn the model refuses for length is asked again with the pages cut.</summary>
+    private const int MaxCuts = 2;
+
+    private const string CutNote = "\n[The rest of this page was left out to fit the model's context.]";
+
+    /// <summary>A refusal for length: the page text the refused request carried (characters) and the tokens the model counted.</summary>
+    internal readonly record struct OverflowPoint(long Material, int Tokens);
+
     /// <summary>
-    /// The conversation with the pages' text cut to fit a context that refused it, or <see langword="null"/>
-    /// when the refusal does not say by how much or there is no page text long enough to cut. Each long
-    /// tool result keeps its beginning, in the share of the window that was over, with a note that it was cut.
+    /// <paramref name="conversation"/> with the pages' text cut so the request fits <paramref name="window"/>, or
+    /// <see langword="null"/> when no page text is long enough to cut. Each long tool result keeps its beginning, all cut in
+    /// the same share of what is above <see cref="SmallestCutPage"/>, with a note that it was cut.
     /// </summary>
-    internal static IReadOnlyList<ChatMessage>? Shortened(IReadOnlyList<ChatMessage> conversation, ContextOverflowException refused)
+    /// <remarks>
+    /// Only the pages are cut; the rest of the request (the instructions, the tools declared, the messages) stays, so the cut
+    /// is sized in what the pages may take, not as a share of the whole request — a share fell short by that fixed part
+    /// (a 100,000-token page cut for a 32,768-token window came back at 33,834 tokens). One refusal gives tokens per
+    /// character over the whole conversation; the tools declared are counted in the tokens but not in the characters, so
+    /// that rate is high and the cut errs long. Two refusals give the page's own rate and the fixed part exactly.
+    /// </remarks>
+    internal static IReadOnlyList<ChatMessage>? Shortened(IReadOnlyList<ChatMessage> conversation, int window, IReadOnlyList<OverflowPoint> refusals)
     {
-        if (refused is not { ContextWindow: { } window, RequestTokens: { } requested } || requested <= window) return null;
-        // What share of the request fits, a little under — token counts of the cut text are not known exactly.
-        var keep = Math.Max(0.1, (double)window / requested * 0.85);
-        var cut = false;
+        if (refusals.Count == 0) return null;
+        var last = refusals[^1];
+        double perChar, fixedTokens, room;
+        if (refusals.Count >= 2 && refusals[^2] is var before && before.Material > last.Material && before.Tokens > last.Tokens)
+        {
+            perChar = (double)(before.Tokens - last.Tokens) / (before.Material - last.Material);
+            fixedTokens = last.Tokens - perChar * last.Material;
+            room = window * 0.9;
+        }
+        else
+        {
+            var length = TextLength(conversation);
+            if (length == 0) return null;
+            perChar = (double)last.Tokens / length;
+            fixedTokens = last.Tokens - perChar * last.Material;
+            room = window * 0.85;
+        }
+
+        var allowed = (room - fixedTokens) / perChar;   // characters of page text the request has room for
+        var pages = new List<int>();
+        foreach (var message in conversation)
+        {
+            if (message.Role != ChatRole.Tool) continue;
+            foreach (var content in message.Contents)
+                if (content is FunctionResultContent { Result: string text } && text.Length > SmallestCutPage) pages.Add(text.Length);
+        }
+
+        if (pages.Count == 0) return null;
+        var material = MaterialLength(conversation);
+        var cuttable = pages.Sum(length => (double)(length - SmallestCutPage));
+        // The share of each long page's part above SmallestCutPage that is left out — all of it when even that does not fit.
+        var share = Math.Clamp((material - allowed + pages.Count * CutNote.Length) / cuttable, 0, 1);
+        if (share == 0) share = 0.05;   // refused although it seems to fit: cut a little, never send the same request again
         var shorter = new List<ChatMessage>(conversation.Count);
         foreach (var message in conversation)
         {
@@ -589,8 +642,8 @@ internal static class WebAgent
             {
                 if (content is FunctionResultContent { Result: string text } result && text.Length > SmallestCutPage)
                 {
-                    contents.Add(new FunctionResultContent(result.CallId, text[..(int)(text.Length * keep)] + "\n[The rest of this page was left out to fit the model's context.]"));
-                    cut = true;
+                    var keep = text.Length - (int)Math.Ceiling((text.Length - SmallestCutPage) * share);
+                    contents.Add(new FunctionResultContent(result.CallId, text[..keep] + CutNote));
                 }
                 else
                 {
@@ -601,7 +654,42 @@ internal static class WebAgent
             shorter.Add(new ChatMessage(ChatRole.Tool, contents));
         }
 
-        return cut ? shorter : null;
+        return shorter;
+    }
+
+    /// <summary>The characters of the tool results — the pages read — in <paramref name="conversation"/>.</summary>
+    internal static long MaterialLength(IReadOnlyList<ChatMessage> conversation)
+    {
+        long length = 0;
+        foreach (var message in conversation)
+        {
+            if (message.Role != ChatRole.Tool) continue;
+            foreach (var content in message.Contents)
+                if (content is FunctionResultContent { Result: string text }) length += text.Length;
+        }
+
+        return length;
+    }
+
+    /// <summary>The characters of everything written in <paramref name="conversation"/>: messages, call arguments and tool results.</summary>
+    private static long TextLength(IReadOnlyList<ChatMessage> conversation)
+    {
+        long length = 0;
+        foreach (var message in conversation)
+        {
+            foreach (var content in message.Contents)
+            {
+                length += content switch
+                {
+                    TextContent text => text.Text?.Length ?? 0,
+                    FunctionResultContent { Result: string text } => text.Length,
+                    FunctionCallContent call => call.Name.Length + (call.Arguments is { } arguments ? JsonSerializer.Serialize(arguments).Length : 0),
+                    _ => 0,
+                };
+            }
+        }
+
+        return length;
     }
 
     /// <summary><paramref name="id"/>, or the first of <c>id-2</c>, <c>id-3</c>, … not yet in <paramref name="taken"/> — which it joins.</summary>
