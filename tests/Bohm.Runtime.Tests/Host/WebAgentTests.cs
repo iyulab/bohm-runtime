@@ -304,6 +304,50 @@ public sealed class WebAgentTests : IDisposable
     }
 
     [Fact]
+    public async Task A_cut_page_refused_again_is_cut_once_more_from_both_refusals()
+    {
+        // The first cut misses (the part of the request that is not the page was larger than the first guess): the model
+        // refuses the cut request too, and the page is cut again, shorter, from what both refusals say.
+        _model.FirstFailures.Enqueue(new IronHive.Abstractions.Exceptions.ContextOverflowException("too long", null!) { ContextWindow = 4096, RequestTokens = 8192 });
+        _model.FirstFailures.Enqueue(new IronHive.Abstractions.Exceptions.ContextOverflowException("too long", null!) { ContextWindow = 4096, RequestTokens = 4600 });
+        _model.Reply = "It is about a long list.";
+        await using var host = await StartWithLocalModelAsync();
+
+        using var response = await TurnAsync(host, LongPageTurn());
+
+        HttpAssert.Status(HttpStatusCode.OK, response);
+        Assert.Equal("It is about a long list.", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString());
+        Assert.Equal(3, _model.Calls.Count);
+        var second = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[1].Messages[3].Contents)).Result!;
+        var third = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[2].Messages[3].Contents)).Result!;
+        Assert.True(third.Length < second.Length, $"{third.Length} after {second.Length}");
+        Assert.Contains("left out to fit the model's context", third, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_third_refusal_for_length_stands()
+    {
+        foreach (var requested in new[] { 8192, 4600, 4200 })
+            _model.FirstFailures.Enqueue(new IronHive.Abstractions.Exceptions.ContextOverflowException("too long", null!) { ContextWindow = 4096, RequestTokens = requested });
+        await using var host = await StartWithLocalModelAsync();
+
+        using var response = await TurnAsync(host, LongPageTurn());
+
+        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(3, _model.Calls.Count);
+    }
+
+    private static string LongPageTurn() => JsonSerializer.Serialize(new
+    {
+        messages = new object[]
+        {
+            new { role = "user", text = "Summarize tab 1." },
+            new { role = "assistant", toolCalls = new[] { new { id = "c1", name = "read_page", arguments = new { tab = "web-1" } } } },
+            new { role = "tool", toolCallId = "c1", text = "Title: Long\n" + string.Concat(Enumerable.Repeat("가나다라 ", 2000)) },
+        },
+    });
+
+    [Fact]
     public async Task A_refusal_that_is_not_about_the_pages_stands()
     {
         // The question alone is past the window — no page to cut.
