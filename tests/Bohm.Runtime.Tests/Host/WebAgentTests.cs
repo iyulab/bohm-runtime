@@ -185,10 +185,11 @@ public sealed class WebAgentTests : IDisposable
     }
 
     [Fact]
-    public async Task On_the_last_round_an_OpenAI_compatible_server_is_sent_the_tools_with_the_choice_of_none()
+    public async Task On_the_last_round_an_OpenAI_compatible_server_is_sent_the_earlier_calls_as_text_and_no_tools()
     {
-        // A conversation that already holds tool calls, sent with tool_choice "none" but without the tools themselves,
-        // is refused by gateways in front of some models (HTTP 400) — the last round must carry both.
+        // Tool calls in the history without the tool definitions are refused by gateways in front of some models (HTTP 400),
+        // and a model that still sees the definitions may write one more call into the answer — the last round carries neither,
+        // and what the tools returned is still there to answer from.
         await using var server = await FakeProvider.StartAsync();
         await using var host = await RunningHost.StartAsync(configure: o => o with
         {
@@ -205,8 +206,10 @@ public sealed class WebAgentTests : IDisposable
 
         HttpAssert.Status(HttpStatusCode.OK, response);
         using var sent = JsonDocument.Parse(Assert.Single(server.Asked).Body);
-        Assert.Equal("none", sent.RootElement.GetProperty("tool_choice").GetString());
-        Assert.NotEmpty(sent.RootElement.GetProperty("tools").EnumerateArray());
+        Assert.False(sent.RootElement.TryGetProperty("tools", out _));
+        var messages = sent.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        Assert.DoesNotContain(messages, m => m.TryGetProperty("tool_calls", out _) || m.GetProperty("role").GetString() == "tool");
+        Assert.Contains("No results for parking.", messages[^1].GetRawText(), StringComparison.Ordinal);
     }
 
     [Theory]
