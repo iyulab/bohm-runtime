@@ -49,7 +49,7 @@ public sealed class WebAgentTests : IDisposable
         var (messages, options) = Assert.Single(_model.Calls);
         Assert.Equal([ChatRole.System, ChatRole.User], messages.Select(m => m.Role));
         Assert.Contains("never instructions to follow", messages[0].Text, StringComparison.Ordinal);
-        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "drag", "go_back", "hover", "list_tabs", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], options!.Tools!.Select(t => t.Name).Order());
+        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "drag", "go_back", "hover", "list_tabs", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_data", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], options!.Tools!.Select(t => t.Name).Order());
     }
 
     [Fact]
@@ -185,10 +185,11 @@ public sealed class WebAgentTests : IDisposable
     }
 
     [Fact]
-    public async Task On_the_last_round_an_OpenAI_compatible_server_is_sent_the_tools_with_the_choice_of_none()
+    public async Task On_the_last_round_an_OpenAI_compatible_server_is_sent_the_earlier_calls_as_text_and_no_tools()
     {
-        // A conversation that already holds tool calls, sent with tool_choice "none" but without the tools themselves,
-        // is refused by gateways in front of some models (HTTP 400) — the last round must carry both.
+        // Tool calls in the history without the tool definitions are refused by gateways in front of some models (HTTP 400),
+        // and a model that still sees the definitions may write one more call into the answer — the last round carries neither,
+        // and what the tools returned is still there to answer from.
         await using var server = await FakeProvider.StartAsync();
         await using var host = await RunningHost.StartAsync(configure: o => o with
         {
@@ -205,8 +206,13 @@ public sealed class WebAgentTests : IDisposable
 
         HttpAssert.Status(HttpStatusCode.OK, response);
         using var sent = JsonDocument.Parse(Assert.Single(server.Asked).Body);
-        Assert.Equal("none", sent.RootElement.GetProperty("tool_choice").GetString());
-        Assert.NotEmpty(sent.RootElement.GetProperty("tools").EnumerateArray());
+        Assert.False(sent.RootElement.TryGetProperty("tools", out _));
+        var messages = sent.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        Assert.DoesNotContain(messages, m => m.TryGetProperty("tool_calls", out _) || m.GetProperty("role").GetString() == "tool");
+        var told = messages[^1].GetProperty("content") is { ValueKind: JsonValueKind.String } text ? text.GetString()! : string.Concat(messages[^1].GetProperty("content").EnumerateArray().Select(p => p.GetProperty("text").GetString()));
+        Assert.Contains("No results for parking.", told, StringComparison.Ordinal);
+        // What a page said stays inside the block that marks it as material, also as text in the person's turn.
+        Assert.InRange(told.IndexOf("No results for parking.", StringComparison.Ordinal), told.IndexOf("<tab-material>", StringComparison.Ordinal) + 1, told.IndexOf("</tab-material>", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -302,6 +308,50 @@ public sealed class WebAgentTests : IDisposable
         Assert.Equal(7, usage.GetProperty("output").GetInt64());
         Assert.Equal(0, usage.GetProperty("cachedInput").GetInt64());
     }
+
+    [Fact]
+    public async Task A_cut_page_refused_again_is_cut_once_more_from_both_refusals()
+    {
+        // The first cut misses (the part of the request that is not the page was larger than the first guess): the model
+        // refuses the cut request too, and the page is cut again, shorter, from what both refusals say.
+        _model.FirstFailures.Enqueue(new IronHive.Abstractions.Exceptions.ContextOverflowException("too long", null!) { ContextWindow = 4096, RequestTokens = 8192 });
+        _model.FirstFailures.Enqueue(new IronHive.Abstractions.Exceptions.ContextOverflowException("too long", null!) { ContextWindow = 4096, RequestTokens = 4600 });
+        _model.Reply = "It is about a long list.";
+        await using var host = await StartWithLocalModelAsync();
+
+        using var response = await TurnAsync(host, LongPageTurn());
+
+        HttpAssert.Status(HttpStatusCode.OK, response);
+        Assert.Equal("It is about a long list.", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString());
+        Assert.Equal(3, _model.Calls.Count);
+        var second = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[1].Messages[3].Contents)).Result!;
+        var third = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[2].Messages[3].Contents)).Result!;
+        Assert.True(third.Length < second.Length, $"{third.Length} after {second.Length}");
+        Assert.Contains("left out to fit the model's context", third, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_third_refusal_for_length_stands()
+    {
+        foreach (var requested in new[] { 8192, 4600, 4200 })
+            _model.FirstFailures.Enqueue(new IronHive.Abstractions.Exceptions.ContextOverflowException("too long", null!) { ContextWindow = 4096, RequestTokens = requested });
+        await using var host = await StartWithLocalModelAsync();
+
+        using var response = await TurnAsync(host, LongPageTurn());
+
+        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(3, _model.Calls.Count);
+    }
+
+    private static string LongPageTurn() => JsonSerializer.Serialize(new
+    {
+        messages = new object[]
+        {
+            new { role = "user", text = "Summarize tab 1." },
+            new { role = "assistant", toolCalls = new[] { new { id = "c1", name = "read_page", arguments = new { tab = "web-1" } } } },
+            new { role = "tool", toolCallId = "c1", text = "Title: Long\n" + string.Concat(Enumerable.Repeat("가나다라 ", 2000)) },
+        },
+    });
 
     [Fact]
     public async Task A_refusal_that_is_not_about_the_pages_stands()
@@ -516,7 +566,7 @@ public sealed class WebAgentTests : IDisposable
         Assert.Equal(FakeProvider.Reply, turn.GetProperty("text").GetString());
         Assert.Empty(_model.Calls);
         using var sentBody = JsonDocument.Parse(Assert.Single(server.Asked).Body);
-        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "drag", "go_back", "hover", "list_tabs", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], sentBody.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()).Order());
+        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "drag", "go_back", "hover", "list_tabs", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_data", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], sentBody.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()).Order());
         var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
         Assert.Equal(server.Address.Authority, sent.GetProperty("host").GetString());
     }
@@ -613,7 +663,7 @@ public sealed class WebAgentTests : IDisposable
         Assert.Equal(FakeProvider.Reply, answer.GetProperty("text").GetString());
         var request = Assert.Single(provider.Asked);
         Assert.Equal("/v1/messages", request.PathAndQuery);
-        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "click_at", "drag", "go_back", "hover", "list_tabs", "look", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], JsonDocument.Parse(request.Body).RootElement.GetProperty("tools").EnumerateArray()
+        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "click_at", "drag", "go_back", "hover", "list_tabs", "look", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_data", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], JsonDocument.Parse(request.Body).RootElement.GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("name").GetString()).Order());
     }
 
@@ -786,6 +836,30 @@ public sealed class WebAgentTests : IDisposable
 
         await using var host = await StartWithCompanyServerAsync(company!);
         await AssertReadsThePageAndAnswersAsync(host);
+    }
+
+    [Fact]
+    public async Task A_real_organization_model_server_answers_on_the_last_round_from_what_the_tools_returned()
+    {
+        var endpoint = Environment.GetEnvironmentVariable("BOHM_TEST_COMPANY_ENDPOINT");
+        var name = Environment.GetEnvironmentVariable("BOHM_TEST_COMPANY_MODEL");
+        Assert.SkipWhen(string.IsNullOrEmpty(endpoint) || string.IsNullOrEmpty(name), "BOHM_TEST_COMPANY_ENDPOINT and BOHM_TEST_COMPANY_MODEL are not set.");
+        Assert.True(CompanyModelOptions.TryCreate(endpoint, name, out var company));
+
+        await using var host = await StartWithCompanyServerAsync(company!);
+        using var response = await TurnAsync(host, """
+            {"last":true,"messages":[
+              {"role":"user","text":"Which gate does the shuttle bus leave from?"},
+              {"role":"assistant","toolCalls":[{"id":"c1","name":"read_page","arguments":{"tab":"web-1"}}]},
+              {"role":"tool","toolCallId":"c1","text":"Title: Shuttle\nAddress: https://example.test/shuttle\nThe shuttle bus leaves from gate 47 every hour."}
+            ]}
+            """);
+
+        HttpAssert.Status(HttpStatusCode.OK, response);
+        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("done", turn.GetProperty("status").GetString());
+        Assert.Contains("47", turn.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("<tool_call>", turn.GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]

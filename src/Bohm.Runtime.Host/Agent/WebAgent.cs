@@ -56,6 +56,9 @@ internal static class WebAgent
         AIFunctionFactory.CreateDeclaration("read_page",
             "Reads one open tab: its title, address, the text the person selected, and the page's main text from its top, whatever is in view. A long page comes in parts: the end of a part says where to go on with from. Read only the tabs the person's request is about: what you read is sent to the AI that answers.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id, from list_tabs or from the question."},"from":{"type":"integer","description":"Where to go on reading a long page, as the end of the last part says (optional)."}},"required":["tab"]}""")),
+        AIFunctionFactory.CreateDeclaration("read_data",
+            "Reads the data an open tab already holds — the tables in its own scripts and in the responses it received since it opened — including rows a list or grid keeps off screen. Without table it lists the tables found, best match to the screen first, each with a key, its columns and how many rows it has; with table set to a key it returns rows from offset (at most 200 at a time) and says how many there are in all. It only reads: nothing on the page changes. What you read is sent to the AI that answers, as with read_page.",
+            JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id, from list_tabs or from the question."},"table":{"type":"string","description":"A table's key from the list read_data gave (optional — without it, the list)."},"offset":{"type":"integer","description":"The first row to return, counted from 0 (optional)."},"limit":{"type":"integer","description":"How many rows to return, at most 200 (optional — 50)."}},"required":["tab"]}""")),
         AIFunctionFactory.CreateDeclaration("snapshot_page",
             "Lists what can be clicked or filled in one open tab, each with a ref (e1, e2, ...). An element keeps its ref while it stays on the page; the ref of an element no longer listed does not work.",
             JsonElement.Parse("""{"type":"object","properties":{"tab":{"type":"string","description":"The tab's id."}},"required":["tab"]}""")),
@@ -220,6 +223,9 @@ internal static class WebAgent
         Text you write beside a tool call is shown to the person while you work. If you write any, make it one short line
         on what you are about to do for them; never notes to yourself or a check of whether a step worked (not "the form
         is sent if the page says sent") — what happened goes in your answer.
+        To read the rows of a list, a table or search results — above all one that shows a few rows at a time or comes in
+        pages — call read_data for that tab first: it gives every row the page already holds, a part at a time, without
+        clicking or scrolling. Click through pages or scroll to read rows only when it finds no table with them.
         To open a site or search the web, call navigate — never tell the person you cannot open a tab.
         When the question is only one or more addresses with nothing asked, the person wants them opened: call navigate
         for each, with no tab, so each opens in a tab of its own, then say in one line each what the page is. Do not ask
@@ -442,17 +448,26 @@ internal static class WebAgent
         var cutShort = false;
         Llm.ModelUse? use = null;
         var sent = conversation;
+        var original = conversation;
+        var refusals = new List<OverflowPoint>(MaxCuts);
         IList<ChatMessage> produced;
-        try
+        while (true)
         {
-            (produced, conversation) = await StreamAsync(sent).ConfigureAwait(false);
-        }
-        catch (ContextOverflowException refused) when (written.Length == 0 && Shortened(sent, refused) is { } shorter)
-        {
-            // Too long for the model's context because of the pages read: the same turn once more with
-            // their text cut by as much as did not fit. A second refusal stands.
-            sent = shorter;
-            (produced, conversation) = await StreamAsync(shorter).ConfigureAwait(false);
+            try
+            {
+                (produced, conversation) = await StreamAsync(sent).ConfigureAwait(false);
+                break;
+            }
+            catch (ContextOverflowException refused) when (written.Length == 0 && refusals.Count < MaxCuts
+                && refused is { ContextWindow: { } window, RequestTokens: { } requested } && requested > window)
+            {
+                // Too long for the model's context because of the pages read: the same turn once more with their text cut to
+                // what fits. A refusal of the cut request says by how much the first guess missed, and the cut is made once
+                // more from both refusals; a third refusal stands.
+                refusals.Add(new OverflowPoint(MaterialLength(sent), requested));
+                if (Shortened(original, window, refusals) is not { } shorter) throw;
+                sent = shorter;
+            }
         }
 
         // An answer that is the page it read, written back out, is asked for once more (see CopiedAnswer). The text
@@ -569,17 +584,61 @@ internal static class WebAgent
     /// <summary>A page text shorter than this is not worth cutting.</summary>
     private const int SmallestCutPage = 1000;
 
+    /// <summary>How many times a turn the model refuses for length is asked again with the pages cut.</summary>
+    private const int MaxCuts = 2;
+
+    private const string CutNote = "\n[The rest of this page was left out to fit the model's context.]";
+
+    /// <summary>A refusal for length: the page text the refused request carried (characters) and the tokens the model counted.</summary>
+    internal readonly record struct OverflowPoint(long Material, int Tokens);
+
     /// <summary>
-    /// The conversation with the pages' text cut to fit a context that refused it, or <see langword="null"/>
-    /// when the refusal does not say by how much or there is no page text long enough to cut. Each long
-    /// tool result keeps its beginning, in the share of the window that was over, with a note that it was cut.
+    /// <paramref name="conversation"/> with the pages' text cut so the request fits <paramref name="window"/>, or
+    /// <see langword="null"/> when no page text is long enough to cut. Each long tool result keeps its beginning, all cut in
+    /// the same share of what is above <see cref="SmallestCutPage"/>, with a note that it was cut.
     /// </summary>
-    internal static IReadOnlyList<ChatMessage>? Shortened(IReadOnlyList<ChatMessage> conversation, ContextOverflowException refused)
+    /// <remarks>
+    /// Only the pages are cut; the rest of the request (the instructions, the tools declared, the messages) stays, so the cut
+    /// is sized in what the pages may take, not as a share of the whole request — a share fell short by that fixed part
+    /// (a 100,000-token page cut for a 32,768-token window came back at 33,834 tokens). One refusal gives tokens per
+    /// character over the whole conversation; the tools declared are counted in the tokens but not in the characters, so
+    /// that rate is high and the cut errs long. Two refusals give the page's own rate and the fixed part exactly.
+    /// </remarks>
+    internal static IReadOnlyList<ChatMessage>? Shortened(IReadOnlyList<ChatMessage> conversation, int window, IReadOnlyList<OverflowPoint> refusals)
     {
-        if (refused is not { ContextWindow: { } window, RequestTokens: { } requested } || requested <= window) return null;
-        // What share of the request fits, a little under — token counts of the cut text are not known exactly.
-        var keep = Math.Max(0.1, (double)window / requested * 0.85);
-        var cut = false;
+        if (refusals.Count == 0) return null;
+        var last = refusals[^1];
+        double perChar, fixedTokens, room;
+        if (refusals.Count >= 2 && refusals[^2] is var before && before.Material > last.Material && before.Tokens > last.Tokens)
+        {
+            perChar = (double)(before.Tokens - last.Tokens) / (before.Material - last.Material);
+            fixedTokens = last.Tokens - perChar * last.Material;
+            room = window * 0.9;
+        }
+        else
+        {
+            var length = TextLength(conversation);
+            if (length == 0) return null;
+            perChar = (double)last.Tokens / length;
+            fixedTokens = last.Tokens - perChar * last.Material;
+            room = window * 0.85;
+        }
+
+        var allowed = (room - fixedTokens) / perChar;   // characters of page text the request has room for
+        var pages = new List<int>();
+        foreach (var message in conversation)
+        {
+            if (message.Role != ChatRole.Tool) continue;
+            foreach (var content in message.Contents)
+                if (content is FunctionResultContent { Result: string text } && text.Length > SmallestCutPage) pages.Add(text.Length);
+        }
+
+        if (pages.Count == 0) return null;
+        var material = MaterialLength(conversation);
+        var cuttable = pages.Sum(length => (double)(length - SmallestCutPage));
+        // The share of each long page's part above SmallestCutPage that is left out — all of it when even that does not fit.
+        var share = Math.Clamp((material - allowed + pages.Count * CutNote.Length) / cuttable, 0, 1);
+        if (share == 0) share = 0.05;   // refused although it seems to fit: cut a little, never send the same request again
         var shorter = new List<ChatMessage>(conversation.Count);
         foreach (var message in conversation)
         {
@@ -589,8 +648,8 @@ internal static class WebAgent
             {
                 if (content is FunctionResultContent { Result: string text } result && text.Length > SmallestCutPage)
                 {
-                    contents.Add(new FunctionResultContent(result.CallId, text[..(int)(text.Length * keep)] + "\n[The rest of this page was left out to fit the model's context.]"));
-                    cut = true;
+                    var keep = text.Length - (int)Math.Ceiling((text.Length - SmallestCutPage) * share);
+                    contents.Add(new FunctionResultContent(result.CallId, text[..keep] + CutNote));
                 }
                 else
                 {
@@ -601,7 +660,42 @@ internal static class WebAgent
             shorter.Add(new ChatMessage(ChatRole.Tool, contents));
         }
 
-        return cut ? shorter : null;
+        return shorter;
+    }
+
+    /// <summary>The characters of the tool results — the pages read — in <paramref name="conversation"/>.</summary>
+    internal static long MaterialLength(IReadOnlyList<ChatMessage> conversation)
+    {
+        long length = 0;
+        foreach (var message in conversation)
+        {
+            if (message.Role != ChatRole.Tool) continue;
+            foreach (var content in message.Contents)
+                if (content is FunctionResultContent { Result: string text }) length += text.Length;
+        }
+
+        return length;
+    }
+
+    /// <summary>The characters of everything written in <paramref name="conversation"/>: messages, call arguments and tool results.</summary>
+    private static long TextLength(IReadOnlyList<ChatMessage> conversation)
+    {
+        long length = 0;
+        foreach (var message in conversation)
+        {
+            foreach (var content in message.Contents)
+            {
+                length += content switch
+                {
+                    TextContent text => text.Text?.Length ?? 0,
+                    FunctionResultContent { Result: string text } => text.Length,
+                    FunctionCallContent call => call.Name.Length + (call.Arguments is { } arguments ? JsonSerializer.Serialize(arguments).Length : 0),
+                    _ => 0,
+                };
+            }
+        }
+
+        return length;
     }
 
     /// <summary><paramref name="id"/>, or the first of <c>id-2</c>, <c>id-3</c>, … not yet in <paramref name="taken"/> — which it joins.</summary>
