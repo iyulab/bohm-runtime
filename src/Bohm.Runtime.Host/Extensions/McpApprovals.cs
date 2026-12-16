@@ -5,6 +5,7 @@ using IronHive.Agent.Mode;
 using IronHive.Agent.Permissions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Client;
 using Bohm.Runtime.Host.Llm;
 
 namespace Bohm.Runtime.Host.Extensions;
@@ -35,9 +36,28 @@ internal sealed record McpUse(IReadOnlyList<McpTool> Tools, IHumanApprovalServic
 /// <summary>One MCP tool as the model sees it: <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>, with where it comes from.</summary>
 internal sealed record McpTool(string Server, string Tool, bool Remote, AIFunction Function)
 {
+    /// <summary>What the server says about the tool's effects; null when it says nothing.</summary>
+    public McpHints? Hints { get; init; }
+
     public const string Prefix = "mcp__";
 
     public static string NameOf(string server, string tool) => Prefix + server + "__" + tool;
+}
+
+/// <summary>
+/// What an MCP server says about a tool's effects (the protocol's tool annotations): whether it only reads, and whether it
+/// reaches beyond the server's own data. Only what the server wrote — a hint it left out is null, not the protocol's default. They
+/// are the server's word, not a check: they may be a reason to ask the person, never a reason not to.
+/// </summary>
+internal sealed record McpHints(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ReadOnly,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? OpenWorld)
+{
+    /// <summary>The hints of an MCP client's tool; null when the server gave neither.</summary>
+    public static McpHints? Of(AIFunction function) =>
+        function.GetService<McpClientTool>()?.ProtocolTool.Annotations is { } said && (said.ReadOnlyHint ?? said.OpenWorldHint) is not null
+            ? new McpHints(said.ReadOnlyHint, said.OpenWorldHint)
+            : null;
 }
 
 /// <summary>
@@ -131,7 +151,7 @@ internal sealed class ProgressApprover(ApprovalBook book, IReadOnlyList<McpTool>
         }
 
         var answer = await book.AskAsync(
-            (id, token) => onProgress(new ProposalProgress(Approval: new ApprovalAsk(id, tool.Server, tool.Tool, arguments, tool.Remote, DescriptionOf(tool))), token),
+            (id, token) => onProgress(new ProposalProgress(Approval: new ApprovalAsk(id, tool.Server, tool.Tool, arguments, tool.Remote, DescriptionOf(tool), tool.Hints)), token),
             cancellationToken).ConfigureAwait(false);
         if (answer == ApprovalAnswer.YesForServer)
         {
@@ -154,10 +174,12 @@ internal sealed class ProgressApprover(ApprovalBook book, IReadOnlyList<McpTool>
 
 /// <summary>
 /// A question for the person on a proposal's lines: may the AI use <paramref name="Tool"/> of MCP server <paramref name="Server"/>
-/// with <paramref name="Arguments"/> (JSON)? <paramref name="Description"/> is what the server says the tool does, when it says.
+/// with <paramref name="Arguments"/> (JSON)? <paramref name="Description"/> is what the server says the tool does, and
+/// <paramref name="Hints"/> what it says about the tool's effects, when it says.
 /// </summary>
 internal sealed record ApprovalAsk(string Id, string Server, string Tool, string Arguments, bool Remote,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Description = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Description = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] McpHints? Hints = null);
 
 /// <summary>An MCP tool the AI used without asking, because the person allowed its server for this request.</summary>
 internal sealed record McpUsed(string Server, string Tool, string Arguments);

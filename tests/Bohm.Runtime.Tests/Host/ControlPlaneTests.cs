@@ -230,7 +230,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
 
         var stub = await UntilAsync("stub", i => i.GetProperty("state").GetString() is "connected" or "failed");
         Assert.Equal("connected", stub.GetProperty("state").GetString());
-        Assert.Equal(1, stub.GetProperty("tools").GetInt32());
+        Assert.Equal(2, stub.GetProperty("tools").GetInt32());
         Assert.True(stub.GetProperty("enabled").GetBoolean());
         Assert.False(stub.GetProperty("builtin").GetBoolean());
         Assert.Contains("(STUB_TOKEN)", stub.GetProperty("detail").GetString(), StringComparison.Ordinal);
@@ -361,6 +361,11 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         var info = JsonDocument.Parse(await described!.Content.ReadAsStringAsync()).RootElement;
         Assert.Equal(("stub", "echo", false, "Says back the text it is given."),
             (info.GetProperty("server").GetString(), info.GetProperty("tool").GetString(), info.GetProperty("remote").GetBoolean(), info.GetProperty("description").GetString()));
+
+        // What the server says about a tool's effects is passed on as written; a server that says nothing adds nothing.
+        Assert.False(info.TryGetProperty("hints", out _));
+        using var hinted = JsonDocument.Parse(await client.GetStringAsync("/__control/agent/mcp?name=mcp__stub__run"));
+        Assert.Equal("""{"readOnly":false,"openWorld":true}""", hinted.RootElement.GetProperty("hints").GetRawText());
 
         using var called = await client.PostAsync("/__control/agent/mcp", new StringContent("""{"name":"mcp__stub__echo","arguments":{"text":"안녕"}}"""));
         HttpAssert.Status(HttpStatusCode.OK, called);

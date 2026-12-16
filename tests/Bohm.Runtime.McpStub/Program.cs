@@ -1,4 +1,4 @@
-// A stdio MCP server small enough to read: newline-delimited JSON-RPC on stdin/stdout, one tool. The runtime's tests start it to
+// A stdio MCP server small enough to read: newline-delimited JSON-RPC on stdin/stdout, two tools. The runtime's tests start it to
 // see a server connect, list its tools and be closed — no MCP package, so what it says on the wire is all written here.
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -24,6 +24,12 @@ while (Console.In.ReadLine() is { } line)
                 ["name"] = "echo",
                 ["description"] = "Says back the text it is given.",
                 ["inputSchema"] = JsonNode.Parse("""{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}"""),
+            }, new JsonObject
+            {
+                // A name that says nothing of what it does, and a server that does.
+                ["name"] = "run",
+                ["inputSchema"] = JsonNode.Parse("""{"type":"object","properties":{"text":{"type":"string"}}}"""),
+                ["annotations"] = new JsonObject { ["readOnlyHint"] = false, ["openWorldHint"] = true },
             }),
         },
         "tools/call" => new JsonObject

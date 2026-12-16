@@ -135,7 +135,7 @@ internal sealed class AppMcp(RuntimeHostOptions options, ILoggerFactory loggers)
             foreach (var tool in await manager.GetToolsAsync(name, cancellationToken).ConfigureAwait(false))
             {
                 if (tool is AIFunction function)
-                    tools.Add(new McpTool(name, function.Name, server.Url is { Length: > 0 }, new Named(function, McpTool.NameOf(name, function.Name))));
+                    tools.Add(new McpTool(name, function.Name, server.Url is { Length: > 0 }, new Named(function, McpTool.NameOf(name, function.Name))) { Hints = McpHints.Of(function) });
             }
         }
 

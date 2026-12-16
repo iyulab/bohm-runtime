@@ -451,7 +451,7 @@ internal static partial class ControlPlane
                 // What the caller shows the person before a web question's call to an MCP tool: whose tool, what the server says it does.
                 var tool = await McpToolNamedAsync(context, context.Request.Query["name"].ToString(), cancel).ConfigureAwait(false);
                 if (tool is null) { response.StatusCode = StatusCodes.Status404NotFound; break; }
-                await WriteAsync(response, new McpToolView(tool.Server, tool.Tool, tool.Remote, Extensions.ProgressApprover.DescriptionOf(tool)), cancel).ConfigureAwait(false);
+                await WriteAsync(response, new McpToolView(tool.Server, tool.Tool, tool.Remote, Extensions.ProgressApprover.DescriptionOf(tool), tool.Hints), cancel).ConfigureAwait(false);
                 break;
             }
 
@@ -1936,7 +1936,8 @@ internal static partial class ControlPlane
     internal sealed record ExtensionsView(string SkillsFolder, List<ExtensionView> Items);
 
     /// <summary>An MCP tool a web question wants to use: whose, whether the server is at an address, what it says it does.</summary>
-    internal sealed record McpToolView(string Server, string Tool, bool Remote, string? Description);
+    internal sealed record McpToolView(string Server, string Tool, bool Remote, string? Description,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] Extensions.McpHints? Hints = null);
 
     /// <summary>What an MCP tool returned to a web question's call, as text — or why it failed (<c>Failed</c>).</summary>
     internal sealed record McpCallView(string Text, bool Failed);
