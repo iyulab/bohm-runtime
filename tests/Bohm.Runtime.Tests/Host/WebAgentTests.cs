@@ -209,7 +209,10 @@ public sealed class WebAgentTests : IDisposable
         Assert.False(sent.RootElement.TryGetProperty("tools", out _));
         var messages = sent.RootElement.GetProperty("messages").EnumerateArray().ToList();
         Assert.DoesNotContain(messages, m => m.TryGetProperty("tool_calls", out _) || m.GetProperty("role").GetString() == "tool");
-        Assert.Contains("No results for parking.", messages[^1].GetRawText(), StringComparison.Ordinal);
+        var told = messages[^1].GetProperty("content") is { ValueKind: JsonValueKind.String } text ? text.GetString()! : string.Concat(messages[^1].GetProperty("content").EnumerateArray().Select(p => p.GetProperty("text").GetString()));
+        Assert.Contains("No results for parking.", told, StringComparison.Ordinal);
+        // What a page said stays inside the block that marks it as material, also as text in the person's turn.
+        Assert.InRange(told.IndexOf("No results for parking.", StringComparison.Ordinal), told.IndexOf("<tab-material>", StringComparison.Ordinal) + 1, told.IndexOf("</tab-material>", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -833,6 +836,30 @@ public sealed class WebAgentTests : IDisposable
 
         await using var host = await StartWithCompanyServerAsync(company!);
         await AssertReadsThePageAndAnswersAsync(host);
+    }
+
+    [Fact]
+    public async Task A_real_organization_model_server_answers_on_the_last_round_from_what_the_tools_returned()
+    {
+        var endpoint = Environment.GetEnvironmentVariable("BOHM_TEST_COMPANY_ENDPOINT");
+        var name = Environment.GetEnvironmentVariable("BOHM_TEST_COMPANY_MODEL");
+        Assert.SkipWhen(string.IsNullOrEmpty(endpoint) || string.IsNullOrEmpty(name), "BOHM_TEST_COMPANY_ENDPOINT and BOHM_TEST_COMPANY_MODEL are not set.");
+        Assert.True(CompanyModelOptions.TryCreate(endpoint, name, out var company));
+
+        await using var host = await StartWithCompanyServerAsync(company!);
+        using var response = await TurnAsync(host, """
+            {"last":true,"messages":[
+              {"role":"user","text":"Which gate does the shuttle bus leave from?"},
+              {"role":"assistant","toolCalls":[{"id":"c1","name":"read_page","arguments":{"tab":"web-1"}}]},
+              {"role":"tool","toolCallId":"c1","text":"Title: Shuttle\nAddress: https://example.test/shuttle\nThe shuttle bus leaves from gate 47 every hour."}
+            ]}
+            """);
+
+        HttpAssert.Status(HttpStatusCode.OK, response);
+        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("done", turn.GetProperty("status").GetString());
+        Assert.Contains("47", turn.GetProperty("text").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("<tool_call>", turn.GetProperty("text").GetString(), StringComparison.Ordinal);
     }
 
     [Fact]
