@@ -205,6 +205,46 @@ public sealed class AppPackageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task When_a_package_was_taken_in_is_noted_here_and_does_not_travel_on()
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        var id = await _host.AdoptAsync("<!doctype html><title>Books</title>");
+        var adopted = (await _host.Catalog.GetAsync(id, cancel))!;
+        Assert.Null(adopted.ReceivedAt);
+        var package = Path.Combine(_out, "Books.bohm");
+        using (var packed = await PackAsync(id, package, "all")) HttpAssert.Status(HttpStatusCode.OK, packed);
+
+        await using var other = await RunningHost.StartAsync();
+        var before = DateTimeOffset.UtcNow;
+        using var imported = await ImportAsync(other, package);
+
+        HttpAssert.Status(HttpStatusCode.Created, imported);
+        var view = JsonDocument.Parse(await imported.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(adopted.AdoptedAt, view.GetProperty("adoptedAt").GetDateTimeOffset());
+        Assert.InRange(view.GetProperty("receivedAt").GetDateTimeOffset(), before, DateTimeOffset.UtcNow);
+        var kept = (await other.Catalog.GetAsync(id, cancel))!;
+        Assert.Equal(view.GetProperty("receivedAt").GetDateTimeOffset(), kept.ReceivedAt);
+
+        // Passed on, the record says nothing of when this computer received it; a separate copy is simply adopted now.
+        var onward = Path.Combine(_out, "Onward.bohm");
+        using (var packed = await other.ControlClient().PostAsync($"/__control/apps/{id}/package?data=all", new StringContent(onward, Encoding.UTF8)))
+            HttpAssert.Status(HttpStatusCode.OK, packed);
+        using (var zip = ZipFile.OpenRead(onward))
+        using (var record = new StreamReader(zip.GetEntry("app.json")!.Open()))
+            Assert.DoesNotContain("receivedAt", await record.ReadToEndAsync(cancel), StringComparison.Ordinal);
+        using var separately = await ImportSeparatelyAsync(other, onward);
+        var copy = JsonDocument.Parse(await separately.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
+        Assert.Null((await other.Catalog.GetAsync(copy, cancel))!.ReceivedAt);
+
+        // A folder taken back in keeps what it said: it is the same application coming back, not one received.
+        var folder = Path.Combine(_out, "folder");
+        using (var exported = await other.ControlClient().PostAsync($"/__control/apps/{id}/export", new StringContent(folder, Encoding.UTF8)))
+            HttpAssert.Status(HttpStatusCode.OK, exported);
+        await using var third = await RunningHost.StartAsync();
+        Assert.Equal(kept.ReceivedAt, (await third.Catalog.ImportAsync(folder, cancel)).ReceivedAt);
+    }
+
+    [Fact]
     public async Task A_package_with_data_brings_its_sources_rules_but_not_what_the_person_there_allowed()
     {
         // Allowed and read every minute here — the package with data carries that file — yet on the computer that takes it

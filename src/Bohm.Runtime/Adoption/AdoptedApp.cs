@@ -45,9 +45,15 @@ namespace Bohm.Runtime.Adoption;
 /// there can arrive as a proposal. <see langword="null"/> for an application from anywhere else. It is this
 /// computer's record: a package made of the application does not carry it.
 /// </param>
+/// <param name="ReceivedAt">
+/// When the application was taken in from a package as the same application, so that days counted here start
+/// here and not where it was first adopted. <see langword="null"/> for an application adopted on this computer,
+/// one taken in separately (<paramref name="AdoptedAt"/> says it), a folder taken back in, and records written before
+/// this was noted. It is this computer's record: a package made of the application does not carry it.
+/// </param>
 public sealed record AdoptedApp(string Id, DateTimeOffset AdoptedAt, AdoptionSource Source, string Protection, int Revision = 1, DateTimeOffset? RevisedAt = null,
     DateTimeOffset? ArchivedAt = null, bool Unsaved = false, DateTimeOffset? LeftAt = null, string? Title = null, AppFork? ForkedFrom = null,
-    AppInstall? InstalledFrom = null);
+    AppInstall? InstalledFrom = null, DateTimeOffset? ReceivedAt = null);
 
 /// <summary>Where an application was installed from: a registry, the channel followed and the version taken.</summary>
 /// <param name="Registry">The registry's root, as given when installing.</param>

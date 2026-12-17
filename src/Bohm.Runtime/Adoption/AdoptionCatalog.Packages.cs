@@ -135,7 +135,7 @@ public sealed partial class AdoptionCatalog
 
     /// <summary>
     /// Shortens every recorded original path in an exported folder to its file name, and drops the record of the
-    /// registry it was installed from and the words a person asked a change with — where this computer's files and
+    /// registry it was installed from, of when it was received here and the words a person asked a change with — where this computer's files and
     /// registries are, and what its person said — a change's words and the words it was first asked for with — is not the receiver's.
     /// </summary>
     private static async Task KeepWhatTravelsAsync(string folder, CancellationToken cancellationToken)
@@ -148,7 +148,7 @@ public sealed partial class AdoptionCatalog
         {
             if (!File.Exists(record)) continue;
             var node = JsonNode.Parse(await File.ReadAllBytesAsync(record, cancellationToken).ConfigureAwait(false));
-            var changed = node is JsonObject recordObject && (recordObject.Remove("installedFrom") | recordObject.Remove("request"));
+            var changed = node is JsonObject recordObject && (recordObject.Remove("installedFrom") | recordObject.Remove("receivedAt") | recordObject.Remove("request"));
             if (node?["source"]?["originalPath"] is JsonValue value && value.TryGetValue(out string? path) && path is not null
                 && path[(path.LastIndexOfAny(['/', '\\']) + 1)..] is var name && name != path)
             {
@@ -266,7 +266,8 @@ public sealed partial class AdoptionCatalog
     /// this computer or another — as <see cref="ImportAsync"/> takes in a folder: same application, same
     /// identity, with whatever data the package carries. The package is checked before anything lands:
     /// its manifest must be of a known format, every entry a plain relative path listed in the manifest
-    /// with the hash it has there, and every listed file present. The file is only read.
+    /// with the hash it has there, and every listed file present. The file is only read. When it was taken in
+    /// is noted (<see cref="AdoptedApp.ReceivedAt"/>); when it was first adopted stays as the package says.
     /// </summary>
     /// <exception cref="InvalidPackageException">The file is not a package, its format is unknown, or it did not arrive whole.</exception>
     /// <exception cref="AppAlreadyHereException">This application is already here — nothing is replaced.</exception>
@@ -282,6 +283,8 @@ public sealed partial class AdoptionCatalog
             var (manifest, record) = await UnpackAsync(file, staging, write: true, cancellationToken).ConfigureAwait(false);
             if (Directory.Exists(AppDirectory(record.Id))) throw await AlreadyHereAsync(record.Id, manifest, cancellationToken).ConfigureAwait(false);
 
+            // Noted before it lands, so the application is never here without it.
+            await DurableFile.WriteAtomicallyAsync(Path.Combine(staging, RecordFile), WriteRecord(record with { ReceivedAt = _clock.GetUtcNow() }), cancellationToken).ConfigureAwait(false);
             try
             {
                 return await ImportAsync(staging, cancellationToken).ConfigureAwait(false);
@@ -334,6 +337,7 @@ public sealed partial class AdoptionCatalog
                 LeftAt = null,
                 Title = Numbered(name, names),
                 ForkedFrom = new AppFork(manifest.Id, name, manifest.Version),
+                ReceivedAt = null,
             };
             await DurableFile.WriteAtomicallyAsync(Path.Combine(staging, RecordFile), WriteRecord(app), cancellationToken).ConfigureAwait(false);
             File.Delete(Path.Combine(staging, PublishedFile));

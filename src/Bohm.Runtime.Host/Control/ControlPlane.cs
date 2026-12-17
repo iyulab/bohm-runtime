@@ -1820,7 +1820,7 @@ internal static partial class ControlPlane
     private static AppView View(AdoptedApp app, int port, bool canRevert, DateOnly? lastUsed = null) =>
         new(app.Id, RuntimeHost.AppOrigin(app.Id, port).ToString(), app.AdoptedAt, app.Source.Sha256, app.Source.OriginalPath, app.Source.Size,
             app.Revision, app.RevisedAt, canRevert, lastUsed?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), app.ArchivedAt,
-            app.Unsaved, app.LeftAt, app.LeftAt + AdoptionCatalog.UnsavedRetention, app.Title, app.ForkedFrom, app.InstalledFrom, app.Source.GeneratedBy);
+            app.Unsaved, app.LeftAt, app.LeftAt + AdoptionCatalog.UnsavedRetention, app.Title, app.ForkedFrom, app.InstalledFrom, app.Source.GeneratedBy, ReceivedAt: app.ReceivedAt);
 
     private static string Iso(DateOnly date) => date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
@@ -1860,11 +1860,12 @@ internal static partial class ControlPlane
     /// <c>Title</c> names an application when no file does — one the runtime made, or one whose change was applied without a file; otherwise an adopted file is known by <c>OriginalPath</c>.
     /// <c>ForkedFrom</c> names the application in the package an application was taken in separately from (<c>{ id, name, version }</c>).
     /// <c>InstalledFrom</c> is the registry it was installed from (<c>{ registry, channel, version }</c>).
+    /// <c>ReceivedAt</c> is when it was taken in from a package as the same application; <c>AdoptedAt</c> then says when it was first adopted, elsewhere.
     /// </summary>
     internal sealed record AppView(string Id, string Origin, DateTimeOffset AdoptedAt, string Sha256, string? OriginalPath, long Size,
         int Revision, DateTimeOffset? RevisedAt, bool CanRevert, string? LastUsed = null, DateTimeOffset? ArchivedAt = null,
         bool Unsaved = false, DateTimeOffset? LeftAt = null, DateTimeOffset? ExpiresAt = null, string? Title = null, AppFork? ForkedFrom = null,
-        AppInstall? InstalledFrom = null, string? GeneratedBy = null, bool Shared = false);
+        AppInstall? InstalledFrom = null, string? GeneratedBy = null, bool Shared = false, DateTimeOffset? ReceivedAt = null);
 
     /// <summary>An earlier adoption and how it matches: <c>"sameBytes"</c>, <c>"sameOriginalPath"</c>, <c>"sameName"</c> (same folder, same name but for a browser's download number) or <c>"sameStoredKeys"</c> (the source names every key the application stored).</summary>
     internal sealed record MatchView(AppView App, string Match);

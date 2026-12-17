@@ -1202,6 +1202,7 @@ public sealed partial class AdoptionCatalog
                 writer.WriteEndObject();
             }
 
+            if (app.ReceivedAt is not null) WriteTime(writer, "receivedAt", app.ReceivedAt);
             if (app.Unsaved)
             {
                 writer.WriteBoolean("unsaved", true);
@@ -1295,6 +1296,8 @@ public sealed partial class AdoptionCatalog
                 InstalledFrom = root.TryGetProperty("installedFrom", out var install) && install.ValueKind == JsonValueKind.Object
                     ? new AppInstall(install.GetProperty("registry").GetString()!, install.GetProperty("channel").GetString()!, install.GetProperty("version").GetString()!)
                     : null,
+                // Absent for every application not taken in from a package.
+                ReceivedAt = root.TryGetProperty("receivedAt", out var received) && received.ValueKind == JsonValueKind.String ? ParseTime(received.GetString()!) : null,
             };
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
