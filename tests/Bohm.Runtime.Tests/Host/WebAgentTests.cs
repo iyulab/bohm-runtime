@@ -900,6 +900,9 @@ public sealed class WebAgentTests : IDisposable
         await AssertOpensEachAddressAsync(host);
     }
 
+    /// <summary>What the browser adds to the question when the answer came without any address being opened.</summary>
+    private const string NothingOpenedYet = "(From the browser: none of these addresses has been opened yet. Call navigate for each one now, whatever the address looks like, and answer from what each call returns.)";
+
     /// <summary>
     /// The person, reading a page in one tab, pastes only addresses: each is opened in a tab of its own — none moved over
     /// another this question opened (the shell already keeps the tab they were reading) — and the answer says what each is.
@@ -914,16 +917,26 @@ public sealed class WebAgentTests : IDisposable
         };
         using var client = host.ControlClient();
         client.Timeout = TimeSpan.FromMinutes(10);
-        var messages = new List<object> { new { role = "user", text = "https://harbor-ferries.example/\nhttps://green-kitchen.example/\nhttps://citylib.example/" } };
+        const string Addresses = "https://harbor-ferries.example/\nhttps://green-kitchen.example/\nhttps://citylib.example/";
+        var messages = new List<object> { new { role = "user", text = Addresses } };
         JsonElement turn = default;
         var opened = new List<(string Url, bool Over)>();
-        for (var round = 0; round < 6; round++)
+        var askedAgain = false;
+        for (var round = 0; round < 7; round++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/__control/agent/turns") { Content = new StringContent(JsonSerializer.Serialize(new { messages }), Encoding.UTF8, "application/json") };
             using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
             HttpAssert.Status(HttpStatusCode.OK, response);
             turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.Clone();
-            if (turn.GetProperty("status").GetString() == "done") break;
+            if (turn.GetProperty("status").GetString() == "done")
+            {
+                // As the shell does: an answer given without opening any of them is not shown; the same question goes once more
+                // with the browser's word that nothing was opened.
+                if (opened.Count > 0 || askedAgain) break;
+                askedAgain = true;
+                messages = [new { role = "user", text = $"{Addresses}\n\n{NothingOpenedYet}" }];
+                continue;
+            }
             Assert.True(turn.TryGetProperty("toolCalls", out var asked), $"The turn ended without a tool call or an answer (round {round}): {turn.GetRawText()[..Math.Min(600, turn.GetRawText().Length)]}");
             var toolCalls = asked.EnumerateArray().ToList();
             messages.Add(new { role = "assistant", toolCalls = toolCalls.Select(c => new { id = c.GetProperty("id").GetString(), name = c.GetProperty("name").GetString(), arguments = c.GetProperty("arguments") }) });
@@ -955,7 +968,7 @@ public sealed class WebAgentTests : IDisposable
         }
 
         var answer = turn.GetProperty("text").GetString() ?? "";
-        TestContext.Current.SendDiagnosticMessage($"model={turn.GetProperty("model")} opened={string.Join(" , ", opened)} answer={answer}");
+        TestContext.Current.SendDiagnosticMessage($"model={turn.GetProperty("model")} askedAgain={askedAgain} opened={string.Join(" , ", opened)} answer={answer}");
         Assert.Equal("done", turn.GetProperty("status").GetString());
         foreach (var site in pages.Keys)
             Assert.True(opened.Any(o => o.Url.Contains(site, StringComparison.OrdinalIgnoreCase)), $"{site} not opened: {string.Join(" , ", opened)} — answer: {answer}");
