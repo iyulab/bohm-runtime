@@ -153,7 +153,7 @@ public sealed class LocalSpeechTests
             .FirstOrDefault(d => File.Exists(Path.Combine(d, onnxRuntime)));
         Assert.SkipUnless(native is not null, "No native ONNX Runtime next to the tests.");
         var source = new LMSupplySpeechModelSource(native);
-        Assert.SkipUnless(await source.Artifacts.IsAvailableOfflineAsync("quality"), "The speech model is not in the model library's cache.");
+        Assert.SkipUnless(await source.Artifacts.IsAvailableOfflineAsync("balanced"), "The speech model is not in the model library's cache.");
         await using var host = await RunningHost.StartAsync(configure: o => o with
         {
             SpeechModelSource = source,
@@ -217,7 +217,7 @@ public sealed class LocalSpeechTests
 
         public string Host => "speech.example";
 
-        public string Model => "quality";
+        public string Model => "balanced";
 
         public IModelArtifacts Artifacts { get; }
 

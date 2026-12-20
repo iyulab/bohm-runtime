@@ -45,6 +45,10 @@ public sealed class ModelDownloadsTests : IDisposable
         foreach (var c in selection.Candidates)
             Assert.Equal(c.Fits ? "gpu" : c.FitsInSystemRam ? "memory" : "no", catalog.Single(e => string.Equals(e.Id, c.Model.AliasName, StringComparison.OrdinalIgnoreCase)).Fit);
         Assert.True(catalog.Count(e => e.Recommended) <= 1);
+
+        // The rungs a first-run choice steps down by name: «advanced» and «frontier» to «balanced».
+        foreach (var rung in (string[])["gguf:balanced", "gguf:advanced", "gguf:frontier"])
+            Assert.Contains(catalog, e => e.Id == rung);
         Assert.All(catalog, e => Assert.EndsWith(".gguf", e.File, StringComparison.OrdinalIgnoreCase)); // how a chosen file is known
     }
 

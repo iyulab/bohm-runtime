@@ -106,7 +106,8 @@ internal sealed class LMSupplyModelSource(string? serverPath) : IModelSource
                 FormatParameters(m.Info.ParameterCount),
                 m.Info.LicenseName,
                 m.Info.License.ToString(),
-                m.Info.EstimatedSizeBytes,
+                // The file a download picks on this computer — smaller than the default one when that does not fit — read without the network.
+                LocalGenerator.EstimateDownloadSizeBytes(m.Id, null) ?? m.Info.EstimatedSizeBytes,
                 File: string.IsNullOrEmpty(m.Info.DefaultFile) ? null : Path.GetFileName(m.Info.DefaultFile)), m.Info));
 
     /// <summary>«4B» for four billion parameters, «600M» below a billion; <see langword="null"/> when the catalog says none.</summary>
