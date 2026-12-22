@@ -5,6 +5,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Bohm.Runtime.Host</RootNamespace>
+    <!-- Packed as a library for modules that load into this process and compile against its types. The executable itself is
+         published, not packed. -->
+    <IsPackable>true</IsPackable>
+    <Description>The Bohm runtime host, as a library for modules loaded into it. Its extension points are internal and unstable.</Description>
     <!-- This process serves one person on their own computer, so it collects with the workstation collector. The web SDK
          defaults to the server collector, whose allocation budget grows with the core count: an idle runtime answering
          a request a minute climbed from about 100 MB to over 400 MB before its first collection and kept it. Measured

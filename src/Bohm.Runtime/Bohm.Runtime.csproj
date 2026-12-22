@@ -5,6 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>true</IsPackable>
+    <Description>The data layer of the Bohm runtime: each application's store, versions and permissions.</Description>
   </PropertyGroup>
 
   <!-- The durable store an application's data is kept in. -->
