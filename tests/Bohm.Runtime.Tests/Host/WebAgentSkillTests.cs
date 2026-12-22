@@ -116,21 +116,38 @@ public sealed class WebAgentSkillTests : IDisposable
     public async Task A_file_a_link_inside_the_skill_points_out_to_is_not_read()
     {
         // A person's skill may link to a shared folder; what the link reaches outside the skill is not read for the model.
-        var outside = Path.Combine(_data, "outside.md");
-        File.WriteAllText(outside, "Shared notes that live outside the skill.");
-        File.CreateSymbolicLink(Path.Combine(_skills.UserRoot, "team-report", "notes.md"), outside);
+        var outside = Directory.CreateDirectory(Path.Combine(_data, "outside")).FullName;
+        File.WriteAllText(Path.Combine(outside, "notes.md"), "Shared notes that live outside the skill.");
+        var link = Path.Combine(_skills.UserRoot, "team-report", "shared");
+        LinkFolder(link, outside);
+        Assert.True(File.Exists(Path.Combine(link, "notes.md")));
 
         var turn = await TurnAsync("""
             {"messages":[
               {"role":"user","text":"Make a report of this page."},
-              {"role":"assistant","toolCalls":[{"id":"s1","name":"load_skill","arguments":{"name":"team-report","path":"notes.md"}}]},
+              {"role":"assistant","toolCalls":[{"id":"s1","name":"load_skill","arguments":{"name":"team-report","path":"shared/notes.md"}}]},
               {"role":"tool","toolCallId":"s1","text":"Read."}
             ]}
             """, onThisComputer: false);
+        Directory.Delete(link);   // the link itself: a recursive delete of the skill does not remove a junction on Windows
 
         Assert.Equal("done", turn.Status);
         var read = Assert.Single(_model.Calls).Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single();
         Assert.DoesNotContain("Shared notes", Assert.IsType<string>(read.Result), StringComparison.Ordinal);
+    }
+
+    /// <summary>Links a folder without the right Windows asks for a symbolic link: a junction there, a symbolic link elsewhere.</summary>
+    private static void LinkFolder(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
+        using var made = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") { CreateNoWindow = true, RedirectStandardOutput = true })!;
+        made.WaitForExit();
+        Assert.Equal(0, made.ExitCode);
     }
 
     private Task<TurnResult> TurnAsync(string conversation, bool onThisComputer) =>
