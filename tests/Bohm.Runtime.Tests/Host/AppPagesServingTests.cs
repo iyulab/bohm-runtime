@@ -40,7 +40,7 @@ public sealed class AppPagesServingTests : IAsyncLifetime
     {
         using var response = await SendAsync(id, page);
         HttpAssert.Status(HttpStatusCode.OK, response);
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("page").GetProperty("id").GetString()!;
+        return JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("page").GetProperty("id").GetString()!;
     }
 
     private async Task<HttpResponseMessage> AppGetAsync(string id, string path, string? cookie, string? origin = null)
@@ -58,7 +58,7 @@ public sealed class AppPagesServingTests : IAsyncLifetime
 
         using var sent = await SendAsync(id);
         HttpAssert.Status(HttpStatusCode.OK, sent);
-        var answer = JsonDocument.Parse(await sent.Content.ReadAsStringAsync()).RootElement;
+        var answer = JsonElement.Parse(await sent.Content.ReadAsStringAsync());
         Assert.False(answer.GetProperty("withoutHtml").GetBoolean());
         var pageId = answer.GetProperty("page").GetProperty("id").GetString()!;
         Assert.Equal("First line. Second line.", answer.GetProperty("page").GetProperty("excerpt").GetString());
@@ -67,14 +67,14 @@ public sealed class AppPagesServingTests : IAsyncLifetime
         using var list = await AppGetAsync(id, "/__bohm/pages", loaded.Cookie);   // no X-Bohm-Request: a generated fetch cannot add it
         HttpAssert.Status(HttpStatusCode.OK, list);
         Assert.Equal("no-store", list.Headers.CacheControl?.ToString());
-        var listed = Assert.Single(JsonDocument.Parse(await list.Content.ReadAsStringAsync()).RootElement.EnumerateArray());
+        var listed = Assert.Single(JsonElement.Parse(await list.Content.ReadAsStringAsync()).EnumerateArray());
         Assert.Equal(pageId, listed.GetProperty("id").GetString());
         Assert.Equal("A story", listed.GetProperty("title").GetString());
         Assert.False(listed.TryGetProperty("text", out _));   // the list is light; the page is read by its id
 
         using var one = await AppGetAsync(id, $"/__bohm/pages/{pageId}", loaded.Cookie);
         HttpAssert.Status(HttpStatusCode.OK, one);
-        var page = JsonDocument.Parse(await one.Content.ReadAsStringAsync()).RootElement;
+        var page = JsonElement.Parse(await one.Content.ReadAsStringAsync());
         Assert.Equal("https://news.example/story", page.GetProperty("url").GetString());
         Assert.Equal("First line.\nSecond line.", page.GetProperty("text").GetString());
         Assert.Equal("<p>First line.</p><p>Second line.</p>", page.GetProperty("html").GetString());
@@ -139,7 +139,7 @@ public sealed class AppPagesServingTests : IAsyncLifetime
         var archived = await _host.AdoptAsync(ReceivingApp.Replace("Reading list", "Old list", StringComparison.Ordinal));
         using (var put = await _host.ControlClient().PostAsync($"/__control/apps/{archived}/archive", null)) Assert.True(put.IsSuccessStatusCode);
 
-        var targets = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/apps/page-targets")).RootElement;
+        var targets = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/apps/page-targets"));
 
         var target = Assert.Single(targets.EnumerateArray());
         Assert.Equal(receiving, target.GetProperty("id").GetString());

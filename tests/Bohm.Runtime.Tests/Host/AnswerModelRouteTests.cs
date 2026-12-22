@@ -47,14 +47,14 @@ public sealed class AnswerModelRouteTests
         using (var chosen = await ChooseAsync(host, "ollama", "qwen"))
         {
             HttpAssert.Status(HttpStatusCode.OK, chosen);
-            var view = JsonDocument.Parse(await chosen.Content.ReadAsStringAsync()).RootElement;
+            var view = JsonElement.Parse(await chosen.Content.ReadAsStringAsync());
             Assert.Equal(("ollama", "qwen", "http://models.example:11434/v1/", false, 4096),
                 (view.GetProperty("provider").GetString(), view.GetProperty("model").GetString(), view.GetProperty("endpoint").GetString(),
                  view.GetProperty("fixed").GetBoolean(), view.GetProperty("maxTokens").GetInt32()));
         }
 
         // It answers as the provider's own model — and the providers' table says which providers' chat it answers for.
-        var providers = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray().ToList();
+        var providers = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray().ToList();
         Assert.All(providers.Where(p => p.GetProperty("origin").GetString() == "built-in"), p => Assert.Equal("company", p.GetProperty("answeredBy").GetString()));
     }
 
@@ -94,7 +94,7 @@ public sealed class AnswerModelRouteTests
         using var asked = await host.ControlClient().PostAsync("/__control/agent/turns",
             new StringContent("""{"messages":[{"role":"user","text":"hello"}]}""", Encoding.UTF8, "application/json"));
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, asked);
-        Assert.Equal("vault-asking", JsonDocument.Parse(await asked.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("vault-asking", JsonElement.Parse(await asked.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -109,8 +109,8 @@ public sealed class AnswerModelRouteTests
         using var cleared = await host.ControlClient().DeleteAsync("/__control/llm/answer-model");
         HttpAssert.Status(HttpStatusCode.OK, cleared);
         Assert.False(File.Exists(Path.Combine(dataRoot, "answer-model.json")));
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await cleared.Content.ReadAsStringAsync()).RootElement.GetProperty("provider").ValueKind);
-        var providers = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray().ToList();
+        Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await cleared.Content.ReadAsStringAsync()).GetProperty("provider").ValueKind);
+        var providers = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray().ToList();
         Assert.Contains(providers, p => p.GetProperty("id").GetString() == "ollama");   // the declaration is the person's own like any other
         Assert.All(providers, p => Assert.Equal(JsonValueKind.Null, p.GetProperty("answeredBy").ValueKind));
     }
@@ -178,7 +178,7 @@ public sealed class AnswerModelRouteTests
         Assert.Equal(JsonValueKind.Null, (await CheckAsync(host)).GetProperty("modelListed").ValueKind);
 
         // Nothing of an application's went, but the requests left this computer.
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -298,7 +298,7 @@ public sealed class AnswerModelRouteTests
                 using (var checkedOnce = await host.ControlClient().PostAsync("/__control/llm/providers/srv/check", null))
                 {
                     HttpAssert.Status(HttpStatusCode.OK, checkedOnce);
-                    told = JsonDocument.Parse(await checkedOnce.Content.ReadAsStringAsync()).RootElement.Clone();
+                    told = JsonElement.Parse(await checkedOnce.Content.ReadAsStringAsync());
                 }
 
                 break;
@@ -327,7 +327,7 @@ public sealed class AnswerModelRouteTests
         Assert.Equal("Bearer listing-key", request.Headers["Authorization"]);
         // Nothing is declared or chosen by listing, and the request left this computer.
         Assert.Equal(JsonValueKind.Null, (await GetAsync(host)).GetProperty("provider").ValueKind);
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -468,7 +468,7 @@ public sealed class AnswerModelRouteTests
     {
         using var check = await host.ControlClient().PostAsync("/__control/llm/answer-model/check", null);
         HttpAssert.Status(HttpStatusCode.OK, check);
-        return JsonDocument.Parse(await check.Content.ReadAsStringAsync()).RootElement.Clone();
+        return JsonElement.Parse(await check.Content.ReadAsStringAsync());
     }
 
     private static async Task<JsonElement> ModelsAsync(RunningHost host, object body)
@@ -476,7 +476,7 @@ public sealed class AnswerModelRouteTests
         using var listed = await host.ControlClient().PostAsync("/__control/llm/providers/models",
             new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
         HttpAssert.Status(HttpStatusCode.OK, listed);
-        return JsonDocument.Parse(await listed.Content.ReadAsStringAsync()).RootElement.Clone();
+        return JsonElement.Parse(await listed.Content.ReadAsStringAsync());
     }
 
     private static async Task DeclareAsync(RunningHost host, string declaration)
@@ -490,5 +490,5 @@ public sealed class AnswerModelRouteTests
             new StringContent(JsonSerializer.Serialize(new Dictionary<string, string> { ["provider"] = provider, ["model"] = model }), Encoding.UTF8, "application/json"));
 
     private static async Task<JsonElement> GetAsync(RunningHost host) =>
-        JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model")).RootElement.Clone();
+        JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model"));
 }

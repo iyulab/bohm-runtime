@@ -40,7 +40,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var response = await PackAsync(id, target, "all");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var answer = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(target, answer.GetProperty("path").GetString());
         Assert.Equal("1", answer.GetProperty("version").GetString());
         Assert.Empty(Directory.EnumerateFiles(_out, "*.partial-*"));
@@ -120,7 +120,7 @@ public sealed class AppPackageTests : IAsyncLifetime
             Assert.DoesNotContain("someone", text, StringComparison.Ordinal);
         }
 
-        var record = JsonDocument.Parse(zip.GetEntry("app.json")!.Open()).RootElement;
+        var record = JsonSerializer.Deserialize<JsonElement>(zip.GetEntry("app.json")!.Open());
         Assert.Equal("books.html", record.GetProperty("source").GetProperty("originalPath").GetString());
         // The application's own record keeps the full path.
         Assert.Equal(@"C:\Users\someone\Desktop\books.html", (await _host.Catalog.GetAsync(app.Id, TestContext.Current.CancellationToken))!.Source.OriginalPath);
@@ -139,7 +139,7 @@ public sealed class AppPackageTests : IAsyncLifetime
 
         // Without data, the count still travels with the code.
         using var zip = ZipFile.OpenRead(Path.Combine(_out, "c.bohm"));
-        var published = JsonDocument.Parse(zip.GetEntry("published.json")!.Open()).RootElement;
+        var published = JsonSerializer.Deserialize<JsonElement>(zip.GetEntry("published.json")!.Open());
         Assert.Equal(2, published.GetProperty("version").GetInt32());
     }
 
@@ -198,7 +198,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var imported = await ImportAsync(other, package);
 
         HttpAssert.Status(HttpStatusCode.Created, imported);
-        Assert.Equal(id, JsonDocument.Parse(await imported.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString());
+        Assert.Equal(id, JsonElement.Parse(await imported.Content.ReadAsStringAsync()).GetProperty("id").GetString());
         Assert.Contains("[1,2]", (await other.LoadAsync(id)).Items, StringComparison.Ordinal);
         Assert.True(File.Exists(package), "the package is only read");
         Assert.Empty(Directory.EnumerateDirectories(Path.Combine(other.DataRoot, "adopted"), ".unpacking-*"));
@@ -219,7 +219,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var imported = await ImportAsync(other, package);
 
         HttpAssert.Status(HttpStatusCode.Created, imported);
-        var view = JsonDocument.Parse(await imported.Content.ReadAsStringAsync()).RootElement;
+        var view = JsonElement.Parse(await imported.Content.ReadAsStringAsync());
         Assert.Equal(adopted.AdoptedAt, view.GetProperty("adoptedAt").GetDateTimeOffset());
         Assert.InRange(view.GetProperty("receivedAt").GetDateTimeOffset(), before, DateTimeOffset.UtcNow);
         var kept = (await other.Catalog.GetAsync(id, cancel))!;
@@ -233,7 +233,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using (var record = new StreamReader(zip.GetEntry("app.json")!.Open()))
             Assert.DoesNotContain("receivedAt", await record.ReadToEndAsync(cancel), StringComparison.Ordinal);
         using var separately = await ImportSeparatelyAsync(other, onward);
-        var copy = JsonDocument.Parse(await separately.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
+        var copy = JsonElement.Parse(await separately.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
         Assert.Null((await other.Catalog.GetAsync(copy, cancel))!.ReceivedAt);
 
         // A folder taken back in keeps what it said: it is the same application coming back, not one received.
@@ -265,7 +265,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using (var imported = await ImportAsync(other, package)) HttpAssert.Status(HttpStatusCode.Created, imported);
         using var separately = await _host.ControlClient().PostAsync("/__control/apps/import?as=separate", new StringContent(package, Encoding.UTF8));
         HttpAssert.Status(HttpStatusCode.Created, separately);
-        var copy = JsonDocument.Parse(await separately.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
+        var copy = JsonElement.Parse(await separately.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
 
         foreach (var taken in new[] { Path.Combine(other.DataRoot, "adopted", id), Path.Combine(_host.DataRoot, "adopted", copy) })
         {
@@ -293,7 +293,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using (var same = await ImportAsync(_host, package))
         {
             HttpAssert.Status(HttpStatusCode.Conflict, same);
-            var answer = JsonDocument.Parse(await same.Content.ReadAsStringAsync()).RootElement;
+            var answer = JsonElement.Parse(await same.Content.ReadAsStringAsync());
             Assert.Equal(id, answer.GetProperty("id").GetString());
             Assert.True(answer.GetProperty("sameCode").GetBoolean());
             Assert.True(answer.GetProperty("sameCodeInUse").GetBoolean());
@@ -304,7 +304,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using (var older = await ImportAsync(_host, package))
         {
             HttpAssert.Status(HttpStatusCode.Conflict, older);
-            var answer = JsonDocument.Parse(await older.Content.ReadAsStringAsync()).RootElement;
+            var answer = JsonElement.Parse(await older.Content.ReadAsStringAsync());
             Assert.True(answer.GetProperty("sameCode").GetBoolean());
             Assert.False(answer.GetProperty("sameCodeInUse").GetBoolean());
         }
@@ -329,7 +329,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         {
             using var refused = await ImportAsync(other, bad);
             HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-            Assert.Equal("damaged", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+            Assert.Equal("damaged", JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         }
 
         Assert.False(Directory.Exists(Path.Combine(other.DataRoot, "adopted", id)));
@@ -352,11 +352,11 @@ public sealed class AppPackageTests : IAsyncLifetime
         await using var other = await RunningHost.StartAsync();
 
         using (var notZip = await ImportAsync(other, text))
-            Assert.Equal("not-a-package", JsonDocument.Parse(await notZip.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+            Assert.Equal("not-a-package", JsonElement.Parse(await notZip.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         using (var unknown = await ImportAsync(other, future))
         {
             HttpAssert.Status(HttpStatusCode.BadRequest, unknown);
-            Assert.Equal("unknown-format", JsonDocument.Parse(await unknown.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+            Assert.Equal("unknown-format", JsonElement.Parse(await unknown.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         }
     }
 
@@ -381,7 +381,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var refused = await ImportAsync(other, broken);
 
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        Assert.Equal("damaged", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("damaged", JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         Assert.False(Directory.Exists(Path.Combine(other.DataRoot, "adopted", id)));
     }
 
@@ -396,7 +396,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using (var fresh = await InspectAsync(other, package))
         {
             HttpAssert.Status(HttpStatusCode.OK, fresh);
-            var answer = JsonDocument.Parse(await fresh.Content.ReadAsStringAsync()).RootElement;
+            var answer = JsonElement.Parse(await fresh.Content.ReadAsStringAsync());
             Assert.Equal(id, answer.GetProperty("manifest").GetProperty("id").GetString());
             Assert.Equal(["anthropic"], Strings(answer.GetProperty("manifest").GetProperty("permissions").GetProperty("ai")));
             Assert.False(answer.GetProperty("alreadyHere").GetBoolean());
@@ -408,7 +408,7 @@ public sealed class AppPackageTests : IAsyncLifetime
 
         using (var here = await InspectAsync(_host, package))
         {
-            var answer = JsonDocument.Parse(await here.Content.ReadAsStringAsync()).RootElement;
+            var answer = JsonElement.Parse(await here.Content.ReadAsStringAsync());
             Assert.True(answer.GetProperty("alreadyHere").GetBoolean());
             Assert.True(answer.GetProperty("sameCodeInUse").GetBoolean());
         }
@@ -416,7 +416,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         var changed = Rewrite(package, "inspect-changed.bohm", (name, bytes) => name == "app.html" ? "<p>evil</p>"u8.ToArray() : bytes);
         using var refused = await InspectAsync(other, changed);
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        Assert.Equal("damaged", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("damaged", JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -430,7 +430,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var inspected = await InspectAsync(other, package);
 
         HttpAssert.Status(HttpStatusCode.OK, inspected);
-        Assert.Equal(["indexeddb", "outside-data"], Strings(JsonDocument.Parse(await inspected.Content.ReadAsStringAsync()).RootElement.GetProperty("compatibility")));
+        Assert.Equal(["indexeddb", "outside-data"], Strings(JsonElement.Parse(await inspected.Content.ReadAsStringAsync()).GetProperty("compatibility")));
     }
 
     [Fact]
@@ -511,7 +511,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var taken = await FromPackageAsync(id, package);
 
         HttpAssert.Status(HttpStatusCode.Created, taken);
-        Assert.Equal(3, JsonDocument.Parse(await taken.Content.ReadAsStringAsync()).RootElement.GetProperty("revision").GetInt32());
+        Assert.Equal(3, JsonElement.Parse(await taken.Content.ReadAsStringAsync()).GetProperty("revision").GetInt32());
         Assert.Equal("<p>one</p>", Encoding.UTF8.GetString(await _host.Catalog.ReadHtmlAsync(id, TestContext.Current.CancellationToken)));
         Assert.Contains("kept", (await _host.LoadAsync(id)).Items, StringComparison.Ordinal);
 
@@ -585,7 +585,7 @@ public sealed class AppPackageTests : IAsyncLifetime
         using var taken = await ImportSeparatelyAsync(_host, package);
 
         HttpAssert.Status(HttpStatusCode.Created, taken);
-        var app = JsonDocument.Parse(await taken.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await taken.Content.ReadAsStringAsync());
         var copy = app.GetProperty("id").GetString()!;
         Assert.NotEqual(id, copy);
         Assert.Equal("Books (2)", app.GetProperty("title").GetString());
@@ -601,7 +601,7 @@ public sealed class AppPackageTests : IAsyncLifetime
 
         // A second copy is numbered on; the new app publishes its own versions, from 1.
         using (var again = await ImportSeparatelyAsync(_host, package))
-            Assert.Equal("Books (3)", JsonDocument.Parse(await again.Content.ReadAsStringAsync()).RootElement.GetProperty("title").GetString());
+            Assert.Equal("Books (3)", JsonElement.Parse(await again.Content.ReadAsStringAsync()).GetProperty("title").GetString());
         Assert.Equal("1", await VersionAsync(copy, "copy.bohm"));
         Assert.Empty(Directory.EnumerateDirectories(Path.Combine(_host.DataRoot, "adopted"), ".staging-*"));
     }
@@ -668,7 +668,7 @@ public sealed class AppPackageTests : IAsyncLifetime
     {
         using var response = await PackAsync(id, Path.Combine(_out, name), "none");
         HttpAssert.Status(HttpStatusCode.OK, response);
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("version").GetString();
+        return JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("version").GetString();
     }
 
     private Task<HttpResponseMessage> PackAsync(string id, string target, string? data) =>
@@ -677,7 +677,7 @@ public sealed class AppPackageTests : IAsyncLifetime
     private static JsonElement ReadManifest(ZipArchive zip)
     {
         using var stream = zip.GetEntry("manifest.json")!.Open();
-        return JsonDocument.Parse(stream).RootElement.Clone();
+        return JsonSerializer.Deserialize<JsonElement>(stream);
     }
 
     private static string[] Strings(JsonElement array) => array.EnumerateArray().Select(e => e.GetString()!).ToArray();

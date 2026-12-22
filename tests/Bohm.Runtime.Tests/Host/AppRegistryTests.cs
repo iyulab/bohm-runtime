@@ -46,7 +46,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
         using (var read = await ReadAsync(_reader, _registry))
         {
             HttpAssert.Status(HttpStatusCode.OK, read);
-            var answer = JsonDocument.Parse(await read.Content.ReadAsStringAsync()).RootElement;
+            var answer = JsonElement.Parse(await read.Content.ReadAsStringAsync());
             Assert.Equal("ok", answer.GetProperty("state").GetString());
             Assert.Equal(id, answer.GetProperty("index").GetProperty("apps")[0].GetProperty("id").GetString());
         }
@@ -56,7 +56,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
                    new StringContent(JsonSerializer.Serialize(new { registry = _registry, id }), Encoding.UTF8)))
         {
             HttpAssert.Status(HttpStatusCode.OK, inspected);
-            var seen = JsonDocument.Parse(await inspected.Content.ReadAsStringAsync()).RootElement;
+            var seen = JsonElement.Parse(await inspected.Content.ReadAsStringAsync());
             Assert.Equal("1", seen.GetProperty("manifest").GetProperty("version").GetString());
             Assert.False(seen.GetProperty("alreadyHere").GetBoolean());
             Assert.Empty(seen.GetProperty("compatibility").EnumerateArray());
@@ -67,7 +67,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
         using var installed = await InstallAsync(id);
 
         HttpAssert.Status(HttpStatusCode.Created, installed);
-        var app = JsonDocument.Parse(await installed.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await installed.Content.ReadAsStringAsync());
         Assert.Equal(id, app.GetProperty("id").GetString());
         var from = app.GetProperty("installedFrom");
         Assert.Equal(Path.GetFullPath(_registry), from.GetProperty("registry").GetString());
@@ -110,7 +110,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
         using var updated = await InstallAsync(id);
 
         HttpAssert.Status(HttpStatusCode.Created, updated);
-        var app = JsonDocument.Parse(await updated.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await updated.Content.ReadAsStringAsync());
         Assert.Equal(2, app.GetProperty("revision").GetInt32());
         Assert.Equal("2", app.GetProperty("installedFrom").GetProperty("version").GetString());
         Assert.Equal("<p>two</p>", Encoding.UTF8.GetString(await _reader.Catalog.ReadHtmlAsync(id, TestContext.Current.CancellationToken)));
@@ -169,7 +169,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
         using (var first = await PublishThroughApiAsync(_publisher, registry, id))
         {
             HttpAssert.Status(HttpStatusCode.OK, first);
-            Assert.Equal("1", JsonDocument.Parse(await first.Content.ReadAsStringAsync()).RootElement.GetProperty("version").GetProperty("version").GetString());
+            Assert.Equal("1", JsonElement.Parse(await first.Content.ReadAsStringAsync()).GetProperty("version").GetProperty("version").GetString());
         }
 
         using (var again = await PublishThroughApiAsync(_publisher, registry, id)) HttpAssert.Status(HttpStatusCode.OK, again);
@@ -232,7 +232,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
         using (var taken = await PublishThroughApiAsync(_publisher, registry, id))
         {
             HttpAssert.Status(HttpStatusCode.Conflict, taken);
-            Assert.Equal("version-taken", JsonDocument.Parse(await taken.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+            Assert.Equal("version-taken", JsonElement.Parse(await taken.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         }
 
         Assert.Equal(before, File.ReadAllBytes(Path.Combine(registry, "apps", id, "1.bohm")));
@@ -440,13 +440,13 @@ public sealed class AppRegistryTests : IAsyncLifetime
     {
         using var read = await ReadAsync(_reader, root);
         HttpAssert.Status(HttpStatusCode.OK, read);
-        Assert.Equal(state, JsonDocument.Parse(await read.Content.ReadAsStringAsync()).RootElement.GetProperty("state").GetString());
+        Assert.Equal(state, JsonElement.Parse(await read.Content.ReadAsStringAsync()).GetProperty("state").GetString());
     }
 
     private static async Task<string?> ReasonAsync(HttpResponseMessage response)
     {
         HttpAssert.Status(HttpStatusCode.BadRequest, response);
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString();
+        return JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("reason").GetString();
     }
 
     /// <summary>Packs the publisher's application into the registry as the next version and returns its index entry.</summary>
@@ -457,7 +457,7 @@ public sealed class AppRegistryTests : IAsyncLifetime
         var staging = Path.Combine(folder, $"staging-{Guid.NewGuid():n}.bohm");
         using var packed = await _publisher.ControlClient().PostAsync($"/__control/apps/{id}/package?data=none", new StringContent(staging, Encoding.UTF8));
         HttpAssert.Status(HttpStatusCode.OK, packed);
-        var version = JsonDocument.Parse(await packed.Content.ReadAsStringAsync()).RootElement.GetProperty("version").GetString()!;
+        var version = JsonElement.Parse(await packed.Content.ReadAsStringAsync()).GetProperty("version").GetString()!;
         var file = Path.Combine(folder, version + ".bohm");
         File.Move(staging, file);
         return new Version(version, $"apps/{id}/{version}.bohm", "sha256:" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(file))));

@@ -23,7 +23,7 @@ public sealed class ControlProblemsTests : IAsyncLifetime
         using var missing = await _host.ControlClient().GetAsync("/__control/apps/0123456789abcdef0123456789abcdef/status");
         HttpAssert.Status(HttpStatusCode.NotFound, missing);
         Assert.Equal("application/problem+json", missing.Content.Headers.ContentType?.MediaType);
-        var problem = JsonDocument.Parse(await missing.Content.ReadAsStringAsync()).RootElement;
+        var problem = JsonElement.Parse(await missing.Content.ReadAsStringAsync());
         Assert.Equal(404, problem.GetProperty("status").GetInt32());
         Assert.Equal("not-found", problem.GetProperty("reason").GetString());
         Assert.False(string.IsNullOrWhiteSpace(problem.GetProperty("detail").GetString()));
@@ -36,7 +36,7 @@ public sealed class ControlProblemsTests : IAsyncLifetime
         using var unknown = await _host.ControlClient().GetAsync("/__control/no-such-route");
         Assert.True((int)unknown.StatusCode >= 400);
         Assert.Equal("application/problem+json", unknown.Content.Headers.ContentType?.MediaType);
-        Assert.True(JsonDocument.Parse(await unknown.Content.ReadAsStringAsync()).RootElement.TryGetProperty("reason", out _));
+        Assert.True(JsonElement.Parse(await unknown.Content.ReadAsStringAsync()).TryGetProperty("reason", out _));
     }
 
     [Theory]
@@ -47,7 +47,7 @@ public sealed class ControlProblemsTests : IAsyncLifetime
     {
         using var refused = await _host.ControlClient().PostAsync("/__control/apps", new StringContent(body, Encoding.UTF8, "text/html"));
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        Assert.Equal("not-html", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("not-html", JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         Assert.Empty(await _host.Catalog.ListAsync());
     }
 

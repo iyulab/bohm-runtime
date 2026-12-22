@@ -59,7 +59,7 @@ public sealed class ModelDownloadsTests : IDisposable
         File.WriteAllText(Path.Combine(_cache, "small.gguf"), "x");
         await using var host = await StartAsync(source);
 
-        var catalog = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model/catalog")).RootElement;
+        var catalog = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model/catalog"));
 
         var entries = catalog.EnumerateArray().Select(e => (e.GetProperty("id").GetString(), e.GetProperty("license").GetString(), e.GetProperty("sizeBytes").GetInt64(), e.GetProperty("downloaded").GetBoolean())).ToList();
         Assert.Equal([("small", "MIT", 1_000L, true), ("large", "Gemma", 9_000L, false)], entries);
@@ -81,12 +81,12 @@ public sealed class ModelDownloadsTests : IDisposable
         using var client = host.ControlClient();
 
         (await client.PutAsync("/__control/llm/local-model", new StringContent(known))).Dispose();
-        var named = JsonDocument.Parse(await client.GetStringAsync("/__control/llm/local-model")).RootElement;
+        var named = JsonElement.Parse(await client.GetStringAsync("/__control/llm/local-model"));
         Assert.Equal("Small", named.GetProperty("name").GetString());
 
         // A file the catalog does not know and that gives no name of its own: none — the screen shows the file name.
         (await client.PutAsync("/__control/llm/local-model", new StringContent(other))).Dispose();
-        var unnamed = JsonDocument.Parse(await client.GetStringAsync("/__control/llm/local-model")).RootElement;
+        var unnamed = JsonElement.Parse(await client.GetStringAsync("/__control/llm/local-model"));
         Assert.Equal(JsonValueKind.Null, unnamed.GetProperty("name").ValueKind);
     }
 
@@ -132,12 +132,12 @@ public sealed class ModelDownloadsTests : IDisposable
         using (var started = await DownloadAsync(host, "large"))
         {
             HttpAssert.Status(HttpStatusCode.Accepted, started);
-            var download = JsonDocument.Parse(await started.Content.ReadAsStringAsync()).RootElement.GetProperty("download");
+            var download = JsonElement.Parse(await started.Content.ReadAsStringAsync()).GetProperty("download");
             Assert.Equal(("large", "Large"), (download.GetProperty("model").GetString(), download.GetProperty("name").GetString())); // progress reads as the catalog's name
         }
 
         await host.Services.GetRequiredService<ModelDownloads>().Settled;
-        var state = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement;
+        var state = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model"));
         Assert.Equal(Path.Combine(_cache, "large.gguf"), state.GetProperty("modelPath").GetString());
         Assert.Equal(JsonValueKind.Null, state.GetProperty("download").ValueKind);
         var egress = await EgressAsync(host);
@@ -155,7 +155,7 @@ public sealed class ModelDownloadsTests : IDisposable
         using var used = await DownloadAsync(host, "small");
 
         HttpAssert.Status(HttpStatusCode.OK, used); // done when it answers — not accepted to run in the background
-        var state = JsonDocument.Parse(await used.Content.ReadAsStringAsync()).RootElement;
+        var state = JsonElement.Parse(await used.Content.ReadAsStringAsync());
         Assert.Equal(Path.Combine(_cache, "small.gguf"), state.GetProperty("modelPath").GetString());
         Assert.Equal(JsonValueKind.Null, state.GetProperty("download").ValueKind); // no progress line to show, not even for a moment
         Assert.Equal(0, source.Fetched);
@@ -170,13 +170,13 @@ public sealed class ModelDownloadsTests : IDisposable
 
         using (var started = await DownloadAsync(host, "large")) HttpAssert.Status(HttpStatusCode.Accepted, started);
         await source.Reported.Task;
-        var running = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement.GetProperty("download");
+        var running = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model")).GetProperty("download");
         Assert.Equal((4_500L, 9_000L, JsonValueKind.Null), (running.GetProperty("bytes").GetInt64(), running.GetProperty("total").GetInt64(), running.GetProperty("failure").ValueKind));
         using (var second = await DownloadAsync(host, "small")) HttpAssert.Status(HttpStatusCode.Conflict, second);
 
         using (var stop = await host.ControlClient().DeleteAsync("/__control/llm/local-model/download")) HttpAssert.Status(HttpStatusCode.OK, stop);
         await host.Services.GetRequiredService<ModelDownloads>().Settled;
-        var state = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement;
+        var state = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model"));
         Assert.Equal("stopped", state.GetProperty("download").GetProperty("failure").GetString());
         Assert.Equal(JsonValueKind.Null, state.GetProperty("modelPath").ValueKind); // the model in use stays as it was
     }
@@ -191,7 +191,7 @@ public sealed class ModelDownloadsTests : IDisposable
         using (var stop = await host.ControlClient().DeleteAsync("/__control/llm/local-model/download")) HttpAssert.Status(HttpStatusCode.OK, stop);
         await host.Services.GetRequiredService<ModelDownloads>().Settled;
 
-        var state = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement;
+        var state = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model"));
         Assert.Equal("stopped", state.GetProperty("download").GetProperty("failure").GetString());
 
         // The library's download is stopped too, not only the wait for it: let it go on, and nothing arrives.
@@ -221,7 +221,7 @@ public sealed class ModelDownloadsTests : IDisposable
         {
             using (var started = await DownloadAsync(host, "missing")) HttpAssert.Status(HttpStatusCode.Accepted, started);
             await host.Services.GetRequiredService<ModelDownloads>().Settled;
-            var state = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement;
+            var state = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/local-model"));
             Assert.Equal("not-found", state.GetProperty("download").GetProperty("failure").GetString());
             using var empty = await host.ControlClient().PostAsync("/__control/llm/local-model/download", new StringContent(" ", Encoding.UTF8, "text/plain"));
             HttpAssert.Status(HttpStatusCode.BadRequest, empty);
@@ -249,11 +249,11 @@ public sealed class ModelDownloadsTests : IDisposable
     {
         using var described = await host.ControlClient().PostAsync("/__control/llm/local-model/describe", new StringContent(model, Encoding.UTF8, "text/plain"));
         HttpAssert.Status(HttpStatusCode.OK, described);
-        return JsonDocument.Parse(await described.Content.ReadAsStringAsync()).RootElement.Clone();
+        return JsonElement.Parse(await described.Content.ReadAsStringAsync());
     }
 
     private static async Task<JsonElement> EgressAsync(RunningHost host) =>
-        JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.Clone();
+        JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress"));
 
     private static List<string?> Sent(JsonElement egress) => egress.GetProperty("sent").EnumerateArray().Select(s => s.GetProperty("host").GetString()).ToList();
 

@@ -54,7 +54,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.StartsWith("msg_", body.GetProperty("id").GetString(), StringComparison.Ordinal);
         Assert.Equal(("message", "assistant", "claude-sonnet-4-5"), (body.GetProperty("type").GetString(), body.GetProperty("role").GetString(), body.GetProperty("model").GetString()));
         var block = Assert.Single(body.GetProperty("content").EnumerateArray());
@@ -105,7 +105,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
         Assert.Equal("text/event-stream", response.Content.Headers.ContentType!.MediaType);
         var events = (await response.Content.ReadAsStringAsync()).Split("\n\n", StringSplitOptions.RemoveEmptyEntries)
             .Select(e => e.Split('\n'))
-            .Select(lines => (Name: lines[0]["event: ".Length..], Data: JsonDocument.Parse(lines[1]["data: ".Length..]).RootElement))
+            .Select(lines => (Name: lines[0]["event: ".Length..], Data: JsonElement.Parse(lines[1]["data: ".Length..])))
             .ToList();
 
         Assert.Equal(
@@ -142,7 +142,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
         var result = Assert.IsType<FunctionResultContent>(Assert.Single(call.Messages[2].Contents));
         Assert.Equal(("toolu_00", "15 degrees"), (result.CallId, result.Result as string));
 
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         var use = Assert.Single(body.GetProperty("content").EnumerateArray());
         Assert.Equal(("tool_use", "toolu_01", "get_weather"), (use.GetProperty("type").GetString(), use.GetProperty("id").GetString(), use.GetProperty("name").GetString()));
         Assert.Equal("Seoul", use.GetProperty("input").GetProperty("location").GetString());
@@ -156,7 +156,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
             """{"model":"m","messages":[{"role":"user","content":"Hello"}]}""");
 
         HttpAssert.Status(HttpStatusCode.NotImplemented, response);
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("error", body.GetProperty("type").GetString());
         Assert.Equal("bohm_local_model_unsupported", body.GetProperty("error").GetProperty("type").GetString());
         Assert.Empty(_model.Calls);
@@ -170,7 +170,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
             """{"model":"m","max_tokens":10,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERg=="}}]}]}""");
 
         HttpAssert.Status(HttpStatusCode.BadRequest, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_invalid_request", error.GetProperty("type").GetString());
         Assert.Contains("document", error.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Empty(_model.Calls);
@@ -189,7 +189,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         var candidate = Assert.Single(body.GetProperty("candidates").EnumerateArray());
         Assert.Equal("model", candidate.GetProperty("content").GetProperty("role").GetString());
         Assert.Equal("Meow. AI learns patterns from data.", Assert.Single(candidate.GetProperty("content").GetProperty("parts").EnumerateArray()).GetProperty("text").GetString());
@@ -218,7 +218,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
 
         Assert.Equal("text/event-stream", response.Content.Headers.ContentType!.MediaType);
         var chunks = (await response.Content.ReadAsStringAsync()).Split("\r\n\r\n", StringSplitOptions.RemoveEmptyEntries)
-            .Select(e => JsonDocument.Parse(e["data: ".Length..]).RootElement)
+            .Select(e => JsonElement.Parse(e["data: ".Length..]))
             .Select(e => Assert.Single(e.GetProperty("candidates").EnumerateArray()))
             .ToList();
         Assert.Equal("Once upon a time", string.Concat(chunks.SelectMany(c => c.GetProperty("content").GetProperty("parts").EnumerateArray()).Select(p => p.GetProperty("text").GetString())));
@@ -235,7 +235,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
         using var response = await PostAsync("/__bohm/llm/generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
             """{"contents":[{"parts":[{"text":"hi"}]}]}""", HttpCompletionOption.ResponseHeadersRead);
 
-        var array = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var array = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(JsonValueKind.Array, array.ValueKind);
         Assert.Equal(3, array.GetArrayLength());
         Assert.Equal("STOP", Assert.Single(array[2].GetProperty("candidates").EnumerateArray()).GetProperty("finishReason").GetString());
@@ -261,7 +261,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
         var format = Assert.IsType<ChatResponseFormatJson>(call.Options.ResponseFormat);
         Assert.Equal("string", format.Schema!.Value.GetProperty("properties").GetProperty("title").GetProperty("type").GetString());
 
-        var part = Assert.Single(Assert.Single(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("candidates").EnumerateArray())
+        var part = Assert.Single(Assert.Single(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("candidates").EnumerateArray())
             .GetProperty("content").GetProperty("parts").EnumerateArray());
         Assert.Equal(("find_book", "Dune"), (part.GetProperty("functionCall").GetProperty("name").GetString(), part.GetProperty("functionCall").GetProperty("args").GetProperty("title").GetString()));
     }
@@ -273,7 +273,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
             """{"contents":[{"parts":[{"text":"hi"}]}]}""");
 
         HttpAssert.Status(HttpStatusCode.NotImplemented, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal((501, "UNIMPLEMENTED"), (error.GetProperty("code").GetInt32(), error.GetProperty("status").GetString()));
         await AssertNoKeyAskedAsync();
     }
@@ -342,7 +342,7 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
         using var response = await PostAsync("/__bohm/llm/" + path, body);
 
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Contains("did not finish", error.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
@@ -366,14 +366,14 @@ public sealed class LocalModelProviderShapesTests : IAsyncLifetime
             """{"model":"gpt-4o-audio-preview","modalities":["text","audio"],"audio":{"voice":"ash","format":"wav"},"messages":[{"role":"user","content":"Say hi"}]}""");
 
         HttpAssert.Status(HttpStatusCode.NotImplemented, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_local_model_unsupported", error.GetProperty("type").GetString());
         Assert.Empty(_model.Calls);
     }
 
     private async Task AssertNoKeyAskedAsync()
     {
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status"));
         Assert.Empty(status.GetProperty("needsKey").EnumerateArray());
     }
 

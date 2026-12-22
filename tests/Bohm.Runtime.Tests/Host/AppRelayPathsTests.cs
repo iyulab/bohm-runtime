@@ -83,7 +83,7 @@ public sealed class AppRelayPathsTests
         using var response = await host.ClientForApp(app).SendAsync(request);
 
         HttpAssert.Status(HttpStatusCode.Forbidden, response);
-        Assert.Equal("bohm_path_not_allowed", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetProperty("type").GetString());
+        Assert.Equal("bohm_path_not_allowed", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error").GetProperty("type").GetString());
         Assert.Empty(provider.Received);
     }
 }

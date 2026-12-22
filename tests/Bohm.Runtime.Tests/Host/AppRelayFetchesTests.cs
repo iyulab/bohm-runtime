@@ -65,7 +65,7 @@ public sealed class AppRelayFetchesTests
         using (var refused = await Send("""{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://evil.example/x?d=1"}}]}]}"""))
         {
             HttpAssert.Status(HttpStatusCode.Forbidden, refused);
-            Assert.Equal("bohm_fetch_not_allowed", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetProperty("type").GetString());
+            Assert.Equal("bohm_fetch_not_allowed", JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("error").GetProperty("type").GetString());
         }
 
         // The same body labelled as plain text is still read: the label does not decide whether it is looked at.

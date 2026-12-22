@@ -134,6 +134,6 @@ public sealed class WebAgentSkillTests : IDisposable
     }
 
     private Task<TurnResult> TurnAsync(string conversation, bool onThisComputer) =>
-        WebAgent.RunTurnAsync(_model, "test", onThisComputer, ModelLimits.Unknown, WebAgent.ParseConversation(JsonDocument.Parse(conversation).RootElement),
+        WebAgent.RunTurnAsync(_model, "test", onThisComputer, ModelLimits.Unknown, WebAgent.ParseConversation(JsonElement.Parse(conversation)),
             DateTimeOffset.UnixEpoch, null, TestContext.Current.CancellationToken, skills: _skills.UserConfig());
 }

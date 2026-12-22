@@ -56,7 +56,7 @@ public sealed class RobotsPolicyTests : IAsyncLifetime
 
         Assert.Equal(1, _sites.Requests("https://papers.example/robots.txt"));
         Assert.False(_sites.SentCookie);
-        var fetched = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("fetched");
+        var fetched = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("fetched");
         Assert.Contains(fetched.EnumerateArray(), h => h.GetProperty("host").GetString() == "papers.example" && h.GetProperty("count").GetInt32() == 1);
     }
 
@@ -87,7 +87,7 @@ public sealed class RobotsPolicyTests : IAsyncLifetime
     }
 
     private async Task<JsonElement> CheckAsync(string url) =>
-        JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/web/robots?url={Uri.EscapeDataString(url)}")).RootElement;
+        JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/web/robots?url={Uri.EscapeDataString(url)}"));
 
     /// <summary>Sites by origin: each answers its robots.txt with a status and a body; an origin not set does not answer.</summary>
     private sealed class Sites : HttpMessageHandler

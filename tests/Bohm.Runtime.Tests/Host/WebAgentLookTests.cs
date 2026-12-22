@@ -36,7 +36,7 @@ public sealed class WebAgentLookTests : IDisposable
     [Fact]
     public void Only_the_latest_picture_goes_in_after_the_results_it_came_with_and_marked_as_material()
     {
-        var conversation = WebAgent.ParseConversation(JsonDocument.Parse($$$"""
+        var conversation = WebAgent.ParseConversation(JsonElement.Parse($$$"""
             {"messages":[
               {"role":"user","text":"Did the filter apply?"},
               {"role":"assistant","toolCalls":[{"id":"l1","name":"look","arguments":{"tab":"web-1"}}]},
@@ -45,7 +45,7 @@ public sealed class WebAgentLookTests : IDisposable
               {"role":"tool","toolCallId":"l2","text":"Title: Shop\nAddress: https://s.example/?f=1","image":"{{{Shot}}}","imageType":"image/png"},
               {"role":"tool","toolCallId":"r1","text":"Title: Shop\nAddress: https://s.example/?f=1\nText:\n2 results"}
             ]}
-            """).RootElement);
+            """));
 
         // One picture in the whole conversation: after both results of the second step (a tool message may not be
         // followed by anything but the other results of its step), with the words that mark it as page material.
@@ -66,12 +66,12 @@ public sealed class WebAgentLookTests : IDisposable
     [Fact]
     public void A_picture_that_is_not_base64_or_not_an_image_is_refused()
     {
-        Assert.Throws<FormatException>(() => WebAgent.ParseConversation(JsonDocument.Parse("""
+        Assert.Throws<FormatException>(() => WebAgent.ParseConversation(JsonElement.Parse("""
             {"messages":[{"role":"user","text":"q"},{"role":"assistant","toolCalls":[{"id":"l1","name":"look","arguments":{}}]},{"role":"tool","toolCallId":"l1","text":"t","image":"not base64!"}]}
-            """).RootElement));
-        Assert.Throws<FormatException>(() => WebAgent.ParseConversation(JsonDocument.Parse($$$"""
+            """)));
+        Assert.Throws<FormatException>(() => WebAgent.ParseConversation(JsonElement.Parse($$$"""
             {"messages":[{"role":"user","text":"q"},{"role":"assistant","toolCalls":[{"id":"l1","name":"look","arguments":{}}]},{"role":"tool","toolCallId":"l1","text":"t","image":"{{{Shot}}}","imageType":"text/html"}]}
-            """).RootElement));
+            """)));
     }
 
     [Fact]
@@ -131,13 +131,13 @@ public sealed class WebAgentLookTests : IDisposable
     [Fact]
     public void A_picture_that_cannot_go_is_replaced_by_the_runtimes_word()
     {
-        var conversation = WebAgent.ParseConversation(JsonDocument.Parse($$$"""
+        var conversation = WebAgent.ParseConversation(JsonElement.Parse($$$"""
             {"messages":[
               {"role":"user","text":"What colour is the button?"},
               {"role":"assistant","toolCalls":[{"id":"l1","name":"look","arguments":{"tab":"web-1"}}]},
               {"role":"tool","toolCallId":"l1","text":"Title: T\nAddress: https://t.example/","image":"{{{Shot}}}"}
             ]}
-            """).RootElement);
+            """));
         Assert.True(WebAgent.HasPicture(conversation));
 
         var without = WebAgent.WithoutPicture(conversation, WebAgent.BlindNote);
@@ -149,6 +149,6 @@ public sealed class WebAgentLookTests : IDisposable
     }
 
     private Task<TurnResult> TurnAsync(string conversation, bool sees) =>
-        WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown, WebAgent.ParseConversation(JsonDocument.Parse(conversation).RootElement),
+        WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown, WebAgent.ParseConversation(JsonElement.Parse(conversation)),
             DateTimeOffset.UnixEpoch, null, TestContext.Current.CancellationToken, sees: sees);
 }

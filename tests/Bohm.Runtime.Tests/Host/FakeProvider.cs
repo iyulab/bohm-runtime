@@ -215,7 +215,7 @@ public sealed class FakeProvider : IAsyncDisposable
                 ];
                 foreach (var data in events)
                 {
-                    await context.Response.WriteAsync($"event: {JsonDocument.Parse(data).RootElement.GetProperty("type").GetString()}\ndata: {data}\n\n");
+                    await context.Response.WriteAsync($"event: {JsonElement.Parse(data).GetProperty("type").GetString()}\ndata: {data}\n\n");
                     await context.Response.Body.FlushAsync();
                 }
 
@@ -244,7 +244,7 @@ public sealed class FakeProvider : IAsyncDisposable
                 ];
                 foreach (var data in events)
                 {
-                    await context.Response.WriteAsync($"event: {JsonDocument.Parse(data).RootElement.GetProperty("type").GetString()}\ndata: {data}\n\n");
+                    await context.Response.WriteAsync($"event: {JsonElement.Parse(data).GetProperty("type").GetString()}\ndata: {data}\n\n");
                     await context.Response.Body.FlushAsync();
                 }
 

@@ -35,7 +35,7 @@ public sealed class GeneratedByTests : IAsyncLifetime
     {
         using var adopted = await _host.ControlClient().PostAsync("/__control/apps", new StringContent("<!doctype html><title>Mine</title>", Encoding.UTF8, "text/html"));
         HttpAssert.Status(HttpStatusCode.Created, adopted);
-        var view = JsonDocument.Parse(await adopted.Content.ReadAsStringAsync()).RootElement;
+        var view = JsonElement.Parse(await adopted.Content.ReadAsStringAsync());
         Assert.True(!view.TryGetProperty("generatedBy", out var by) || by.ValueKind == JsonValueKind.Null);
     }
 
@@ -65,7 +65,7 @@ public sealed class GeneratedByTests : IAsyncLifetime
         var body = JsonSerializer.Serialize(new { html, title = "Loans", generatedBy = model });
         using var promoted = await _host.ControlClient().PostAsync("/__control/apps/promotions", new StringContent(body, Encoding.UTF8, "application/json"));
         HttpAssert.Status(HttpStatusCode.Created, promoted);
-        return JsonDocument.Parse(await promoted.Content.ReadAsStringAsync()).RootElement.Clone();
+        return JsonElement.Parse(await promoted.Content.ReadAsStringAsync());
     }
 
     private Task<HttpResponseMessage> ReviseAsync(string id, string html, string? model)
@@ -79,7 +79,7 @@ public sealed class GeneratedByTests : IAsyncLifetime
     {
         using var listed = await _host.ControlClient().GetAsync($"/__control/apps/{id}/revisions");
         HttpAssert.Status(HttpStatusCode.OK, listed);
-        return [.. JsonDocument.Parse(await listed.Content.ReadAsStringAsync()).RootElement.Clone().EnumerateArray()];
+        return [.. JsonElement.Parse(await listed.Content.ReadAsStringAsync()).EnumerateArray()];
     }
 
     private async Task<JsonElement> ManifestAsync(string id)
@@ -88,6 +88,6 @@ public sealed class GeneratedByTests : IAsyncLifetime
         using (var packed = await _host.ControlClient().PostAsync($"/__control/apps/{id}/package?data=none", new StringContent(target, Encoding.UTF8))) HttpAssert.Status(HttpStatusCode.OK, packed);
         using var zip = ZipFile.OpenRead(target);
         using var stream = zip.GetEntry("manifest.json")!.Open();
-        return JsonDocument.Parse(stream).RootElement.Clone();
+        return JsonSerializer.Deserialize<JsonElement>(stream);
     }
 }

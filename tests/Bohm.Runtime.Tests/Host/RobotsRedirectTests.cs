@@ -51,7 +51,7 @@ public sealed class RobotsRedirectTests : IAsyncLifetime
     }
 
     private async Task<JsonElement> CheckAsync(string url) =>
-        JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/web/robots?url={Uri.EscapeDataString(url)}")).RootElement;
+        JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/web/robots?url={Uri.EscapeDataString(url)}"));
 
     /// <summary>A local server on <paramref name="host"/> answering every request; returns its origin.</summary>
     private string Serve(string host, Func<HttpListenerRequest, (HttpStatusCode Status, string? Location, string Body)> answer)

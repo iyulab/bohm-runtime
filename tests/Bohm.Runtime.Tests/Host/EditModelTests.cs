@@ -68,13 +68,13 @@ public sealed class EditModelTests : IAsyncLifetime
             await first.StopKeepingDataAsync();
 
             await using var second = await RunningHost.StartAsync(dataRoot);
-            var remembered = JsonDocument.Parse(await second.ControlClient().GetStringAsync("/__control/edit/model")).RootElement;
+            var remembered = JsonElement.Parse(await second.ControlClient().GetStringAsync("/__control/edit/model"));
             Assert.Equal("groq", remembered.GetProperty("provider").GetString());
             Assert.Equal("llama-x", remembered.GetProperty("model").GetString());
 
             using var back = await second.ControlClient().DeleteAsync("/__control/edit/model");
             HttpAssert.Status(HttpStatusCode.OK, back);
-            Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await back.Content.ReadAsStringAsync()).RootElement.GetProperty("provider").ValueKind);
+            Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await back.Content.ReadAsStringAsync()).GetProperty("provider").ValueKind);
             Assert.False(File.Exists(Path.Combine(dataRoot, "edit-model.json")));
         }
         finally
@@ -85,7 +85,7 @@ public sealed class EditModelTests : IAsyncLifetime
 
 
 
-    private async Task<JsonElement> GetModelAsync() => JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/edit/model")).RootElement;
+    private async Task<JsonElement> GetModelAsync() => JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/edit/model"));
 
     private Task<HttpResponseMessage> ChooseAsync(string provider, string model) =>
         _host.ControlClient().PutAsync("/__control/edit/model", new StringContent(

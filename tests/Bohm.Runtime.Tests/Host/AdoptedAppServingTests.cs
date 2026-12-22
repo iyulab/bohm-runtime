@@ -136,7 +136,7 @@ public sealed class AdoptedAppServingTests : IAsyncLifetime
         using var response = await _host.PostStorageAsync(id, page, """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"n","value":"1"},{"seq":2,"op":"set","key":"m","value":"2"},{"seq":3,"op":"remove","key":"n"}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Equal(3, JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("ack").GetInt64());
+        Assert.Equal(3, JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("ack").GetInt64());
         var next = await _host.LoadAsync(id);
         Assert.Equal("""{"m":"2"}""", next.Items);
     }
@@ -153,7 +153,7 @@ public sealed class AdoptedAppServingTests : IAsyncLifetime
         (await _host.PostStorageAsync(id, page, first)).Dispose();
         using var response = await _host.PostStorageAsync(id, page, overlapping);
 
-        Assert.Equal(2, JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("ack").GetInt64());
+        Assert.Equal(2, JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("ack").GetInt64());
         await using var storage = await ReopenStorageAsync(id);
         Assert.Equal(2, storage.Sequence);
     }

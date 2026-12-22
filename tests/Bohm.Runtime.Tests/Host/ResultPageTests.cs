@@ -24,7 +24,7 @@ public sealed class ResultPageTests : IAsyncLifetime
         using var made = await _host.ControlClient().PostAsync("/__control/results", new StringContent(body, Encoding.UTF8, "application/json"));
 
         HttpAssert.Status(HttpStatusCode.Created, made);
-        var id = JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
+        var id = JsonElement.Parse(await made.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
         var html = Encoding.UTF8.GetString(await _host.Catalog.ReadHtmlAsync(id));
         Assert.Contains(Bohm.Runtime.Adoption.AiWrittenMark.Elements, html);
         Assert.True(html.IndexOf(Bohm.Runtime.Adoption.AiWrittenMark.Elements, StringComparison.Ordinal) < html.IndexOf("<title>", StringComparison.Ordinal)); // in the head, before the content
@@ -41,7 +41,7 @@ public sealed class ResultPageTests : IAsyncLifetime
         using var made = await _host.ControlClient().PostAsync("/__control/results", new StringContent(body, Encoding.UTF8, "application/json"));
 
         HttpAssert.Status(HttpStatusCode.Created, made);
-        var app = JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await made.Content.ReadAsStringAsync());
         Assert.True(app.GetProperty("unsaved").GetBoolean());
         Assert.Equal("Lunch <this week>", app.GetProperty("title").GetString());
         Assert.Equal(JsonValueKind.Null, app.GetProperty("originalPath").ValueKind);
@@ -71,7 +71,7 @@ public sealed class ResultPageTests : IAsyncLifetime
             new StringContent("""{"title":"Open pages","text":"# Summary of the open pages\n\n## River buses\nBoats from March.\n\n## Batteries\nTen minutes."}""", Encoding.UTF8, "application/json"));
 
         HttpAssert.Status(HttpStatusCode.Created, made);
-        var id = JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
+        var id = JsonElement.Parse(await made.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
         var html = Encoding.UTF8.GetString(await _host.Catalog.ReadHtmlAsync(id));
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "<h1>"));   // the page's own title only
         Assert.Contains("<h1>Open pages</h1>", html);
@@ -94,7 +94,7 @@ public sealed class ResultPageTests : IAsyncLifetime
             new StringContent("""{"title":"Note","text":"Just this."}""", Encoding.UTF8, "application/json"));
 
         HttpAssert.Status(HttpStatusCode.Created, made);
-        var id = JsonDocument.Parse(await made.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString()!;
+        var id = JsonElement.Parse(await made.Content.ReadAsStringAsync()).GetProperty("id").GetString()!;
         var html = Encoding.UTF8.GetString(await _host.Catalog.ReadHtmlAsync(id));
         Assert.DoesNotContain("<h2>", html);
         Assert.StartsWith("<!doctype html>\n<html>", html);

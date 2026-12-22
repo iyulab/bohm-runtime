@@ -103,7 +103,7 @@ public sealed class AssetRetryTests : IAsyncLifetime
     {
         using var fetched = await _host.ControlClient().PostAsync($"/__control/apps/{id}/assets", null);
         HttpAssert.Status(HttpStatusCode.OK, fetched);
-        return JsonDocument.Parse(await fetched.Content.ReadAsStringAsync()).RootElement.Clone();
+        return JsonElement.Parse(await fetched.Content.ReadAsStringAsync());
     }
 
     private async Task<string> OpenAsync(string id)

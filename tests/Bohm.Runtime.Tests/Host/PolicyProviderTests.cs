@@ -106,7 +106,7 @@ public sealed class PolicyProviderTests
     {
         await using var host = await RunningHost.StartAsync(configure: o => o with { CompanyModels = Listed(List) });
 
-        var providers = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).RootElement;
+        var providers = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm"));
         var gpu = providers.EnumerateArray().Single(p => p.GetProperty("id").GetString() == "gpu-server");
         Assert.Equal(("policy", "openai-chat", "models.example:8000"),
             (gpu.GetProperty("origin").GetString(), gpu.GetProperty("api").GetString(), gpu.GetProperty("host").GetString()));
@@ -120,10 +120,10 @@ public sealed class PolicyProviderTests
         using (var key = await host.ControlClient().PutAsync("/__control/llm/gpu-server/key", new StringContent("org-key-0123456789")))
         {
             HttpAssert.Status(HttpStatusCode.OK, key);
-            Assert.True(JsonDocument.Parse(await key.Content.ReadAsStringAsync()).RootElement.GetProperty("keyConnected").GetBoolean());
+            Assert.True(JsonElement.Parse(await key.Content.ReadAsStringAsync()).GetProperty("keyConnected").GetBoolean());
         }
 
-        var company = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model")).RootElement;
+        var company = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model"));
         var choice = company.GetProperty("choices").EnumerateArray().First(c => c.GetProperty("providerName").GetString() == "GPU Server");
         Assert.True(choice.GetProperty("keyConnected").GetBoolean());
     }
@@ -150,7 +150,7 @@ public sealed class PolicyProviderTests
             new StringContent("""{ "provider": "gpu-server", "model": "qwen3" }""", Encoding.UTF8, "application/json"));
         HttpAssert.Status(HttpStatusCode.OK, chosen);
 
-        var view = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/edit/model")).RootElement;
+        var view = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/edit/model"));
         Assert.Equal(("gpu-server", "qwen3"), (view.GetProperty("provider").GetString(), view.GetProperty("model").GetString()));
         Assert.True(view.GetProperty("missing").ValueKind == JsonValueKind.Null);   // a key is not what is missing
     }

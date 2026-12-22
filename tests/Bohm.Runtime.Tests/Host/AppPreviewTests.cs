@@ -43,13 +43,13 @@ public sealed class AppPreviewTests : IAsyncLifetime
         write.Headers.Add("X-Bohm-Request", "1");
         using var written = await preview.SendAsync(write);
         HttpAssert.Status(HttpStatusCode.OK, written);
-        Assert.Equal(2, JsonDocument.Parse(await written.Content.ReadAsStringAsync()).RootElement.GetProperty("ack").GetInt64());
+        Assert.Equal(2, JsonElement.Parse(await written.Content.ReadAsStringAsync()).GetProperty("ack").GetInt64());
         Assert.Equal("""{"notes":"kept"}""", (await _host.LoadAsync(id)).Items);
 
         // Nothing it asks for is recorded against the application.
         using var missing = await preview.GetAsync("/footer.js");
         HttpAssert.Status(HttpStatusCode.NotFound, missing);
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
         Assert.Empty(status.GetProperty("missingFiles").EnumerateArray());
     }
 
@@ -95,12 +95,12 @@ public sealed class AppPreviewTests : IAsyncLifetime
         // A relayed call is answered at once, as a provider answers a request it cannot serve, and no model is asked.
         using var llm = await preview.PostAsync("/__bohm/llm/api.openai.com/v1/chat/completions", new StringContent("{}"));
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, llm);
-        Assert.Equal("preview", JsonDocument.Parse(await llm.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetProperty("type").GetString());
+        Assert.Equal("preview", JsonElement.Parse(await llm.Content.ReadAsStringAsync()).GetProperty("error").GetProperty("type").GetString());
         var report = await ReadAsync(id, token);
         Assert.True(report.GetProperty("askedModel").GetBoolean());
         Assert.Empty(report.GetProperty("blocked").EnumerateArray());
 
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
         Assert.Empty(status.GetProperty("missingApis").EnumerateArray());
     }
 
@@ -147,7 +147,7 @@ public sealed class AppPreviewTests : IAsyncLifetime
         Assert.Equal("Uncaught SyntaxError: Unexpected end of input (line 1)", Assert.Single(report.GetProperty("errors").EnumerateArray()).GetString());
         Assert.Equal("library cdn.example.com", Assert.Single(report.GetProperty("blocked").EnumerateArray()).GetString());
 
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
         Assert.Empty(status.GetProperty("recentLoadErrors").EnumerateArray());
         Assert.Empty(status.GetProperty("blocked").EnumerateArray());
         Assert.False(status.GetProperty("opened").GetBoolean());
@@ -179,7 +179,7 @@ public sealed class AppPreviewTests : IAsyncLifetime
     {
         using var created = await _host.ControlClient().PostAsync($"/__control/apps/{id}/previews", new StringContent(html, Encoding.UTF8, "text/html"));
         HttpAssert.Status(HttpStatusCode.Created, created);
-        var view = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement;
+        var view = JsonElement.Parse(await created.Content.ReadAsStringAsync());
         return (view.GetProperty("token").GetString()!, view.GetProperty("origin").GetString()!);
     }
 
@@ -192,7 +192,7 @@ public sealed class AppPreviewTests : IAsyncLifetime
     }
 
     private async Task<JsonElement> ReadAsync(string id, string token) =>
-        JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/previews/{token}")).RootElement;
+        JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/previews/{token}"));
 
     private static async Task ReportAsync(HttpClient preview, string json)
     {

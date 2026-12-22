@@ -80,7 +80,7 @@ public sealed class CloudAccountTests : IAsyncLifetime
         Assert.False((await AccountAsync(await _host.ControlClient().GetAsync("/__control/cloud/account"))).GetProperty("links").GetBoolean());
         Assert.All(CloudCalls, r => Assert.Equal("Bearer " + Token, r.Headers["Authorization"]));
         // Asking for its own balance carries nothing of an application's: not counted as data sent.
-        Assert.Empty(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        Assert.Empty(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
 
         var asked = CloudCalls.Count;
         var signedOut = await AccountAsync(await _host.ControlClient().DeleteAsync("/__control/cloud/account/session"));
@@ -105,7 +105,7 @@ public sealed class CloudAccountTests : IAsyncLifetime
         Assert.Equal("<p>Stock</p>", sent.Body);
         Assert.Equal("Bearer " + Token, sent.Headers["Authorization"]);
         Assert.StartsWith("text/html", sent.Headers["Content-Type"], StringComparison.Ordinal);
-        var counted = Assert.Single(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var counted = Assert.Single(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(_cloud.Address.Authority, counted.GetProperty("host").GetString());
     }
 
@@ -158,7 +158,7 @@ public sealed class CloudAccountTests : IAsyncLifetime
         Assert.Equal(2048, links[0].GetProperty("bytes").GetInt64());
         Assert.Equal(JsonValueKind.Null, told.GetProperty("problem").ValueKind);
         Assert.Equal("Bearer " + Token, CloudCalls.Last().Headers["Authorization"]);
-        Assert.Empty(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        Assert.Empty(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
     }
 
     [Theory]
@@ -238,7 +238,7 @@ public sealed class CloudAccountTests : IAsyncLifetime
 
         Assert.False(response.IsSuccessStatusCode);
         Assert.Empty(_gateway.Received);
-        Assert.Empty(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        Assert.Empty(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
     }
 
     [Fact]
@@ -362,7 +362,7 @@ public sealed class CloudAccountTests : IAsyncLifetime
         using (response)
         {
             HttpAssert.Status(HttpStatusCode.OK, response);
-            return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.Clone();
+            return JsonElement.Parse(await response.Content.ReadAsStringAsync());
         }
     }
 
@@ -389,14 +389,14 @@ public sealed class CloudAccountTests : IAsyncLifetime
         Assert.True((await SignInOnlyAsync()).GetProperty("signedIn").GetBoolean());
         using var chose = await _host.ControlClient().PutAsync("/__control/edit/model", Choice("bohm", "model-x"));
         HttpAssert.Status(HttpStatusCode.OK, chose);
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await chose.Content.ReadAsStringAsync()).RootElement.GetProperty("missing").ValueKind);
+        Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await chose.Content.ReadAsStringAsync()).GetProperty("missing").ValueKind);
     }
 
     private async Task<JsonElement> RefusedAsync()
     {
         using var response = await ProposeAsync(await _host.AdoptAsync(App));
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("provider").Clone();
+        return JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("provider").Clone();
     }
 
     private static StringContent Choice(string provider, string model) =>
