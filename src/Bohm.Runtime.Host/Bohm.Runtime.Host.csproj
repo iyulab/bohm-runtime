@@ -72,6 +72,8 @@
   -->
   <ItemGroup>
     <PackageReference Include="IronHive.Agent" Version="0.96.1" />
+    <!-- IronHive.Agent asks for 18.1.1, which a YAML text can stop the process with (GHSA-r5w3-c3gf-w53h). Drop this line once it asks for 18.1.2. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <PackageReference Include="IronHive.Extensions.AI" Version="0.86.0" />
     <PackageReference Include="IronHive.Providers.Declarations" Version="0.86.0" />
     <PackageReference Include="IronHive.Providers.Anthropic" Version="0.86.0" />
