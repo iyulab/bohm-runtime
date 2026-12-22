@@ -83,7 +83,7 @@ public sealed partial class RunningHost : IAsyncDisposable
         Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("samesite=strict", cookie, StringComparison.OrdinalIgnoreCase);
 
-        var boot = JsonDocument.Parse(BootData().Match(body).Groups[1].Value).RootElement;
+        var boot = JsonElement.Parse(BootData().Match(body).Groups[1].Value);
         return new LoadedPage(cookie[..cookie.IndexOf(';', StringComparison.Ordinal)], boot.GetProperty("tab").GetString()!, boot.GetProperty("items").GetRawText());
     }
 

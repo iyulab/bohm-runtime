@@ -31,7 +31,7 @@ public sealed class ProcessTests : IDisposable
             Assert.True(adopted.IsSuccessStatusCode);
 
             using var shutdown = await control.PostAsync("/__control/shutdown", null);
-            Assert.True(JsonDocument.Parse(await shutdown.Content.ReadAsStringAsync()).RootElement.GetProperty("quiet").GetBoolean());
+            Assert.True(JsonElement.Parse(await shutdown.Content.ReadAsStringAsync()).GetProperty("quiet").GetBoolean());
 
             using var exited = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             await process.WaitForExitAsync(exited.Token);
@@ -151,7 +151,7 @@ public sealed class ProcessTests : IDisposable
             using var control = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
             control.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
 
-            var state = JsonDocument.Parse(await control.GetStringAsync("/__control/llm/answer-model")).RootElement;
+            var state = JsonElement.Parse(await control.GetStringAsync("/__control/llm/answer-model"));
             Assert.Equal("http://models.example:8000/v1/", state.GetProperty("endpoint").GetString());
             Assert.Equal("qwen", state.GetProperty("model").GetString());
             Assert.True(state.GetProperty("fixed").GetBoolean());

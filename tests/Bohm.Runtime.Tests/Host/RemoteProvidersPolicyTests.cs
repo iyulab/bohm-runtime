@@ -40,10 +40,10 @@ public sealed class RemoteProvidersPolicyTests
 
         await using var host = await RunningHost.StartAsync(dataRoot, configure: o => o with { CompanyModels = Listed(), RemoteProvidersAllowed = false });
 
-        var providers = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).RootElement;
+        var providers = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm"));
         Assert.Equal(["gpu-server"], providers.EnumerateArray().Select(p => p.GetProperty("id").GetString()));
 
-        var answer = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model")).RootElement;
+        var answer = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model"));
         Assert.Equal(["GPU Server"], answer.GetProperty("choices").EnumerateArray().Select(c => c.GetProperty("providerName").GetString()));
 
         // The person's provider is not removed from their file — it comes back if the policy is lifted.
@@ -90,12 +90,12 @@ public sealed class RemoteProvidersPolicyTests
         using var response = await host.ClientForApp(app).SendAsync(request);
 
         HttpAssert.Status(HttpStatusCode.Forbidden, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_remote_providers_off", error.GetProperty("type").GetString());
         Assert.Empty(provider.Received);
 
         // Not a key to connect: the application is not reported as needing one.
-        var status = JsonDocument.Parse(await host.ControlClient().GetStringAsync($"/__control/apps/{app}/status")).RootElement;
+        var status = JsonElement.Parse(await host.ControlClient().GetStringAsync($"/__control/apps/{app}/status"));
         Assert.Empty(status.GetProperty("needsKey").EnumerateArray());
     }
 
@@ -108,9 +108,9 @@ public sealed class RemoteProvidersPolicyTests
 
         await using var host = await RunningHost.StartAsync(dataRoot, configure: o => o with { RemoteProvidersAllowed = false });
 
-        var providers = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).RootElement;
+        var providers = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm"));
         Assert.Equal(0, providers.GetArrayLength());
-        var answer = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model")).RootElement;
+        var answer = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model"));
         Assert.Equal(JsonValueKind.Null, answer.GetProperty("endpoint").ValueKind);   // the person's own server does not answer under the policy
         Assert.Contains("\"my-server\"", await File.ReadAllTextAsync(Path.Combine(dataRoot, "providers.json")), StringComparison.Ordinal);   // kept for when it is lifted
         Assert.False(File.Exists(Path.Combine(dataRoot, "company-model.json")));

@@ -39,7 +39,7 @@ public sealed class AssetServingTests : IAsyncLifetime
             <p>See https://cdn.test/about for details.</p>
             """);
         using (var fetched = await _host.ControlClient().PostAsync($"/__control/apps/{id}/assets", null))
-            Assert.Equal(4, JsonDocument.Parse(await fetched.Content.ReadAsStringAsync()).RootElement.GetProperty("cached").GetArrayLength());
+            Assert.Equal(4, JsonElement.Parse(await fetched.Content.ReadAsStringAsync()).GetProperty("cached").GetArrayLength());
 
         using var served = await _host.ClientForApp(id).GetAsync("/");
         HttpAssert.Status(HttpStatusCode.OK, served);

@@ -52,7 +52,7 @@ and change without notice.
 
 ## Build and run
 
-Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download). Developed and tested on Windows.
+Requires the [.NET 11 SDK](https://dotnet.microsoft.com/download). Developed and tested on Windows.
 
 ```sh
 dotnet build src/Bohm.Runtime.Host -c Release

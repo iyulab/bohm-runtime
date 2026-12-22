@@ -310,7 +310,7 @@ public sealed class BrowserTests : IAsyncLifetime
         using var client = _host.ControlClient();
         await EventuallyAsync(async cancellation =>
         {
-            var ack = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/tabs/{tab}", cancellation)).RootElement;
+            var ack = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/tabs/{tab}", cancellation));
             return ack.GetProperty("ack").GetInt64() == 2 ? ack : null;
         });
     }
@@ -344,7 +344,7 @@ public sealed class BrowserTests : IAsyncLifetime
         using var client = _host.ControlClient();
         var view = await EventuallyAsync(async cancellation =>
         {
-            var v = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/tabs/{tab}", cancellation)).RootElement;
+            var v = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/tabs/{tab}", cancellation));
             return v.GetProperty("left").GetBoolean() ? v : (JsonElement?)null;
         });
         Assert.Equal(1, view.GetProperty("issued").GetInt64());
@@ -376,7 +376,7 @@ public sealed class BrowserTests : IAsyncLifetime
         Assert.Equal(2, status.GetProperty("loadErrors").GetInt32());
 
         // The refused connection is in the run's egress record as blocked — and nothing was sent.
-        var egress = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement;
+        var egress = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress"));
         Assert.Equal("cdn.example.com", Assert.Single(egress.GetProperty("blocked").EnumerateArray()).GetProperty("host").GetString());
         Assert.Empty(egress.GetProperty("sent").EnumerateArray());
     }
@@ -428,7 +428,7 @@ public sealed class BrowserTests : IAsyncLifetime
             <script>window.seen = localStorage.getItem('notes'); localStorage.setItem('notes', '["overwritten"]'); localStorage.clear();</script>
             <script>render(</script>
             """));
-        var view = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement;
+        var view = JsonElement.Parse(await created.Content.ReadAsStringAsync());
         var token = view.GetProperty("token").GetString()!;
 
         var preview = await _browser!.NewPageAsync();
@@ -437,7 +437,7 @@ public sealed class BrowserTests : IAsyncLifetime
 
         var report = await EventuallyAsync(async cancellation =>
         {
-            var r = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}", cancellation)).RootElement;
+            var r = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}", cancellation));
             return r.GetProperty("errors").GetArrayLength() > 0 ? r : (JsonElement?)null;
         });
         var error = Assert.Single(report.GetProperty("errors").EnumerateArray()).GetString()!;
@@ -448,7 +448,7 @@ public sealed class BrowserTests : IAsyncLifetime
         // The application's data and record are as they were.
         var again = await OpenAsync(id);
         Assert.Equal("[\"keep me\"]", await again.EvaluateAsync<string>("localStorage.getItem('notes')"));
-        var status = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/status"));
         Assert.Empty(status.GetProperty("recentLoadErrors").EnumerateArray());
     }
 
@@ -468,7 +468,7 @@ public sealed class BrowserTests : IAsyncLifetime
                 .then(j => { window.said = j.error ? 'unavailable' : 'answered'; });
             </script>
             """));
-        var view = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement;
+        var view = JsonElement.Parse(await created.Content.ReadAsStringAsync());
         var token = view.GetProperty("token").GetString()!;
 
         var preview = await _browser!.NewPageAsync();
@@ -479,11 +479,11 @@ public sealed class BrowserTests : IAsyncLifetime
 
         var report = await EventuallyAsync(async cancellation =>
         {
-            var r = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}", cancellation)).RootElement;
+            var r = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}", cancellation));
             return r.GetProperty("askedModel").GetBoolean() ? r : (JsonElement?)null;
         });
         await Task.Delay(1500); // past the page's loading window, so a late report would have arrived
-        report = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}")).RootElement;
+        report = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}"));
         Assert.Empty(report.GetProperty("blocked").EnumerateArray());
         Assert.Empty(report.GetProperty("errors").EnumerateArray());
         await preview.CloseAsync();
@@ -505,7 +505,7 @@ public sealed class BrowserTests : IAsyncLifetime
                 .catch(e => { console.error('AI sorting failed', e); window.done = true; });
             </script>
             """));
-        var view = JsonDocument.Parse(await created.Content.ReadAsStringAsync()).RootElement;
+        var view = JsonElement.Parse(await created.Content.ReadAsStringAsync());
         var token = view.GetProperty("token").GetString()!;
 
         var preview = await _browser!.NewPageAsync();
@@ -514,7 +514,7 @@ public sealed class BrowserTests : IAsyncLifetime
 
         var report = await EventuallyAsync(async cancellation =>
         {
-            var r = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}", cancellation)).RootElement;
+            var r = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/previews/{token}", cancellation));
             return r.GetProperty("afterModel").GetArrayLength() > 0 ? r : (JsonElement?)null;
         });
         Assert.Equal("AI sorting failed Error: AI answered with status 503", Assert.Single(report.GetProperty("afterModel").EnumerateArray()).GetString());
@@ -625,14 +625,14 @@ public sealed class BrowserTests : IAsyncLifetime
             """;
         var id = await _host.AdoptAsync(html);
         using (var fetched = await _host.ControlClient().PostAsync($"/__control/apps/{id}/assets", null))
-            Assert.Equal(4, System.Text.Json.JsonDocument.Parse(await fetched.Content.ReadAsStringAsync()).RootElement.GetProperty("cached").GetArrayLength());
+            Assert.Equal(4, System.Text.Json.JsonElement.Parse(await fetched.Content.ReadAsStringAsync()).GetProperty("cached").GetArrayLength());
 
         var page = await OpenAsync(id);
         await page.WaitForSelectorAsync("#module:has-text('OFFLINE!')");
 
         Assert.Equal("hello bohm", await page.TextContentAsync("#classic"));
         Assert.Equal("rgb(1, 2, 3)", await page.EvaluateAsync<string>("getComputedStyle(document.getElementById('styled')).color"));
-        var status = System.Text.Json.JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = System.Text.Json.JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
         Assert.Empty(status.GetProperty("blocked").EnumerateArray());
         Assert.Empty(status.GetProperty("missingFiles").EnumerateArray());
         Assert.Equal(System.Text.Encoding.UTF8.GetBytes(html), await _host.Catalog.ReadHtmlAsync(id)); // the stored document is untouched
@@ -662,7 +662,7 @@ public sealed class BrowserTests : IAsyncLifetime
         var keys = await EventuallyAsync(async cancellation =>
         {
             using var client = _host.ControlClient();
-            var usage = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/usage", cancellation)).RootElement;
+            var usage = System.Text.Json.JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/usage", cancellation));
             return usage.GetProperty("keys").GetArrayLength() > 0 ? usage.GetProperty("keys")[0] : (System.Text.Json.JsonElement?)null;
         });
         Assert.Equal(3, keys.GetProperty("seeded").GetInt32());
@@ -674,7 +674,7 @@ public sealed class BrowserTests : IAsyncLifetime
         EventuallyAsync(async cancellation =>
         {
             using var client = _host.ControlClient();
-            var s = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/status", cancellation)).RootElement;
+            var s = System.Text.Json.JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/status", cancellation));
             return condition(s) ? s : null;
         });
 

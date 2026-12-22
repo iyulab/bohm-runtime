@@ -47,7 +47,7 @@ public sealed class JsonModeTests
     [Fact]
     public async Task A_schema_counts_as_asking_for_JSON()
     {
-        var schema = System.Text.Json.JsonDocument.Parse("""{"type":"object"}""").RootElement;
+        var schema = System.Text.Json.JsonElement.Parse("""{"type":"object"}""");
         var json = new JsonModeChatClient(new FakeChatModel { Reply = "```json\n{}\n```" });
         Assert.Equal("{}", (await json.GetResponseAsync(Question, new ChatOptions { ResponseFormat = ChatResponseFormat.ForJsonSchema(schema) })).Text);
     }

@@ -44,12 +44,12 @@ public sealed class TurnModelTests : IAsyncLifetime
 
     private async Task AssertRememberedChoiceStandsAsync()
     {
-        var shown = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/agent/model")).RootElement;
+        var shown = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/agent/model"));
         Assert.Equal(("srv", "remembered"), (shown.GetProperty("provider").GetString(), shown.GetProperty("model").GetString()));
-        Assert.Equal("remembered", JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(_dataRoot, "agent-model.json"))).RootElement.GetProperty("model").GetString());
+        Assert.Equal("remembered", JsonElement.Parse(await File.ReadAllTextAsync(Path.Combine(_dataRoot, "agent-model.json"))).GetProperty("model").GetString());
     }
 
-    private string AskedModel() => JsonDocument.Parse(_provider.Asked[^1].Body).RootElement.GetProperty("model").GetString()!;
+    private string AskedModel() => JsonElement.Parse(_provider.Asked[^1].Body).GetProperty("model").GetString()!;
 
     [Fact]
     public async Task A_turn_asks_the_model_it_names_and_changes_nothing_that_is_remembered()
@@ -58,14 +58,14 @@ public sealed class TurnModelTests : IAsyncLifetime
         using (var plain = await TurnAsync(""))
         {
             HttpAssert.Status(HttpStatusCode.OK, plain);
-            Assert.Equal("srv/remembered", JsonDocument.Parse(await plain.Content.ReadAsStringAsync()).RootElement.GetProperty("model").GetString());
+            Assert.Equal("srv/remembered", JsonElement.Parse(await plain.Content.ReadAsStringAsync()).GetProperty("model").GetString());
         }
 
         // With it: that model, for this turn alone.
         using (var named = await TurnAsync(""","model":{"provider":"srv","model":"thinker","effort":"high"}"""))
         {
             HttpAssert.Status(HttpStatusCode.OK, named);
-            Assert.Equal("srv/thinker", JsonDocument.Parse(await named.Content.ReadAsStringAsync()).RootElement.GetProperty("model").GetString());
+            Assert.Equal("srv/thinker", JsonElement.Parse(await named.Content.ReadAsStringAsync()).GetProperty("model").GetString());
         }
 
         Assert.Equal("thinker", AskedModel());
@@ -74,7 +74,7 @@ public sealed class TurnModelTests : IAsyncLifetime
 
         // The next turn without the field is back on the remembered model, and no level goes out.
         using (var after = await TurnAsync(""))
-            Assert.Equal("srv/remembered", JsonDocument.Parse(await after.Content.ReadAsStringAsync()).RootElement.GetProperty("model").GetString());
+            Assert.Equal("srv/remembered", JsonElement.Parse(await after.Content.ReadAsStringAsync()).GetProperty("model").GetString());
         Assert.Equal("remembered", AskedModel());
         Assert.DoesNotContain("reasoning_effort\":\"high", _provider.Asked[^1].Body);
     }
@@ -97,7 +97,7 @@ public sealed class TurnModelTests : IAsyncLifetime
         using var refused = await TurnAsync($$""","model":{"provider":"srv","model":"{{model}}","effort":"low"}""");
 
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        Assert.Equal("effort-unsupported", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("effort-unsupported", JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         Assert.Empty(_provider.Asked);
         await AssertRememberedChoiceStandsAsync();
     }
@@ -108,7 +108,7 @@ public sealed class TurnModelTests : IAsyncLifetime
         using var missing = await TurnAsync(""","model":{"provider":"keyed","model":"m"}""");
 
         HttpAssert.Status(HttpStatusCode.Conflict, missing);
-        var body = JsonDocument.Parse(await missing.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await missing.Content.ReadAsStringAsync());
         Assert.Equal(("key", "keyed"), (body.GetProperty("needs").GetString(), body.GetProperty("provider").GetString()));
         Assert.Empty(_provider.Asked);
 
@@ -124,7 +124,7 @@ public sealed class TurnModelTests : IAsyncLifetime
         using var missing = await TurnAsync(""","model":{"provider":"local"}""");
 
         HttpAssert.Status(HttpStatusCode.Conflict, missing);
-        var body = JsonDocument.Parse(await missing.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await missing.Content.ReadAsStringAsync());
         Assert.Equal("localModel", body.GetProperty("needs").GetString());
         Assert.Empty(_provider.Asked);
         await AssertRememberedChoiceStandsAsync();
@@ -142,7 +142,7 @@ public sealed class TurnModelTests : IAsyncLifetime
         using var refused = await TurnAsync(extra);
 
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        if (reason != "bad-request") Assert.Equal(reason, JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        if (reason != "bad-request") Assert.Equal(reason, JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         Assert.Empty(_provider.Asked);
         await AssertRememberedChoiceStandsAsync();
     }

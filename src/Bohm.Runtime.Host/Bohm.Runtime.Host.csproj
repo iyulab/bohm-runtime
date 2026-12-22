@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RootNamespace>Bohm.Runtime.Host</RootNamespace>
@@ -58,7 +58,7 @@
 
   <!-- Durable files: settings replaced whole (temp sibling, flushed, one rename) and folders sent to the platform's trash. -->
   <ItemGroup>
-    <PackageReference Include="DesktopHost.Files" Version="0.8.0" />
+    <PackageReference Include="DesktopHost.Files" Version="0.9.1" />
   </ItemGroup>
 
   <!-- Signing in to the Bohm account: OAuth 2.0 for native apps (RFC 8252) against the identity service the cloud names. -->
@@ -71,16 +71,14 @@
     conversion between the OpenAI chat wire shape and Microsoft.Extensions.AI.
   -->
   <ItemGroup>
-    <PackageReference Include="IronHive.Agent" Version="0.96.1" />
-    <!-- IronHive.Agent asks for 18.1.1, which a YAML text can stop the process with (GHSA-r5w3-c3gf-w53h). Drop this line once it asks for 18.1.2. -->
-    <PackageReference Include="YamlDotNet" Version="18.1.2" />
-    <PackageReference Include="IronHive.Extensions.AI" Version="0.86.0" />
-    <PackageReference Include="IronHive.Providers.Declarations" Version="0.86.0" />
-    <PackageReference Include="IronHive.Providers.Anthropic" Version="0.86.0" />
-    <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.86.0" />
-    <PackageReference Include="IronHive.Providers.OpenAI" Version="0.86.0" />
-    <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.86.0" />
-    <PackageReference Include="LMSupply.Generator" Version="0.144.0" />
+    <PackageReference Include="IronHive.Agent" Version="0.100.0" />
+    <PackageReference Include="IronHive.Extensions.AI" Version="0.86.1" />
+    <PackageReference Include="IronHive.Providers.Declarations" Version="0.86.1" />
+    <PackageReference Include="IronHive.Providers.Anthropic" Version="0.86.1" />
+    <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.86.1" />
+    <PackageReference Include="IronHive.Providers.OpenAI" Version="0.86.1" />
+    <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.86.1" />
+    <PackageReference Include="LMSupply.Generator" Version="0.145.0" />
     <PackageReference Include="Markdig" Version="1.5.1" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
   </ItemGroup>
@@ -102,7 +100,7 @@
     loads from the runtime's directory.
   -->
   <ItemGroup>
-    <PackageReference Include="LMSupply.Transcriber" Version="0.144.0" />
+    <PackageReference Include="LMSupply.Transcriber" Version="0.145.0" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.31.1" />
   </ItemGroup>
 

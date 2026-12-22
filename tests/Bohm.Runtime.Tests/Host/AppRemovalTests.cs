@@ -46,11 +46,11 @@ public sealed class AppRemovalTests : IAsyncLifetime
         using var removed = await _host.ControlClient().DeleteAsync($"/__control/apps/{id}");
 
         HttpAssert.Status(HttpStatusCode.OK, removed);
-        Assert.Equal(id, JsonDocument.Parse(await removed.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString());
+        Assert.Equal(id, JsonElement.Parse(await removed.Content.ReadAsStringAsync()).GetProperty("id").GetString());
         var folder = Assert.Single(_discarded);
         Assert.True(File.Exists(Path.Combine(folder, "app.html")), "the whole application folder goes to the recycle bin");
         Assert.False(Directory.Exists(Path.Combine(_host.DataRoot, "adopted", id)));
-        Assert.DoesNotContain(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).RootElement.EnumerateArray(),
+        Assert.DoesNotContain(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).EnumerateArray(),
             a => a.GetProperty("id").GetString() == id);
         using (var served = await _host.ClientForApp(id).GetAsync("/")) Assert.NotEqual(HttpStatusCode.OK, served.StatusCode);
 
@@ -93,7 +93,7 @@ public sealed class AppRemovalTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         Assert.True(File.Exists(Path.Combine(_host.DataRoot, "adopted", id, "app.html")));
         Assert.False(Directory.Exists(Path.Combine(_host.DataRoot, "removed", id)));
-        var app = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).RootElement.EnumerateArray()
+        var app = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).EnumerateArray()
             .Single(a => a.GetProperty("id").GetString() == id);
         Assert.Equal(JsonValueKind.String, app.GetProperty("archivedAt").ValueKind);
         Assert.DoesNotContain((await ReportAsync()).GetProperty("apps").EnumerateArray(), a => a.TryGetProperty("removedOn", out var r) && r.ValueKind == JsonValueKind.String);
@@ -107,7 +107,7 @@ public sealed class AppRemovalTests : IAsyncLifetime
         // As if the runtime ended between renaming the folder aside and sending it on.
         Directory.Move(Path.Combine(_host.DataRoot, "adopted", id), Path.Combine(_host.DataRoot, "adopted", ".removing-" + id));
 
-        var unreadable = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/apps/unreadable")).RootElement;
+        var unreadable = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/apps/unreadable"));
 
         var entry = Assert.Single(unreadable.EnumerateArray());
         Assert.Equal(id, entry.GetProperty("id").GetString());
@@ -122,7 +122,7 @@ public sealed class AppRemovalTests : IAsyncLifetime
         HttpAssert.Status(HttpStatusCode.OK, archived);
     }
 
-    private async Task<JsonElement> ReportAsync() => JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/usage-report")).RootElement;
+    private async Task<JsonElement> ReportAsync() => JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/usage-report"));
 
     private static string ReportedUsage(JsonElement report, string id) =>
         report.GetProperty("apps").EnumerateArray().Single(a => a.GetProperty("id").GetString() == id).GetProperty("usage").GetRawText();

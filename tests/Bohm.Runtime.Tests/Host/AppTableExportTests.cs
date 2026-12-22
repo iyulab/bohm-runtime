@@ -42,7 +42,7 @@ public sealed class AppTableExportTests : IAsyncLifetime
         using var response = await TablesAsync(id, target);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var answer = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(target, answer.GetProperty("path").GetString());
         var tables = answer.GetProperty("tables").EnumerateArray().ToList();
         Assert.Equal(["stock-items", "stock-log"], tables.Select(t => t.GetProperty("collection").GetString()));
@@ -76,7 +76,7 @@ public sealed class AppTableExportTests : IAsyncLifetime
         using var response = await TablesAsync(id, target);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Empty(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("tables").EnumerateArray());
+        Assert.Empty(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("tables").EnumerateArray());
         Assert.False(Directory.Exists(target));
     }
 

@@ -19,7 +19,7 @@ public sealed class WebAgentOtherLanguageAnswerTests : IDisposable
 
     private const string Page = "Title: Path extended\nAddress: https://news.example/path\nText:\nThe city council voted on Tuesday to extend the riverside walking path by another two kilometres.";
 
-    private static List<ChatMessage> Conversation(string question) => WebAgent.ParseConversation(JsonDocument.Parse(JsonSerializer.Serialize(new
+    private static List<ChatMessage> Conversation(string question) => WebAgent.ParseConversation(JsonElement.Parse(JsonSerializer.Serialize(new
     {
         messages = new object[]
         {
@@ -27,7 +27,7 @@ public sealed class WebAgentOtherLanguageAnswerTests : IDisposable
             new { role = "assistant", toolCalls = new[] { new { id = "r1", name = "read_page", arguments = new { tab = "web-1" } } } },
             new { role = "tool", toolCallId = "r1", text = Page },
         },
-    })).RootElement);
+    })));
 
     private const string English = "The city council voted on Tuesday to extend the riverside walking path by another two kilometres, with work starting in spring.";
     private const string Korean = "시의회가 화요일에 강변 산책로를 2 km 더 늘리기로 했습니다(Riverside Path · City Council). 공사는 봄에 시작합니다.";
@@ -58,7 +58,7 @@ public sealed class WebAgentOtherLanguageAnswerTests : IDisposable
     [Fact]
     public void Han_words_the_page_or_the_person_wrote_and_a_japanese_question_are_not_fragments()
     {
-        static List<ChatMessage> WithPage(string question, string page) => WebAgent.ParseConversation(JsonDocument.Parse(JsonSerializer.Serialize(new
+        static List<ChatMessage> WithPage(string question, string page) => WebAgent.ParseConversation(JsonElement.Parse(JsonSerializer.Serialize(new
         {
             messages = new object[]
             {
@@ -66,7 +66,7 @@ public sealed class WebAgentOtherLanguageAnswerTests : IDisposable
                 new { role = "assistant", toolCalls = new[] { new { id = "r1", name = "read_page", arguments = new { tab = "web-1" } } } },
                 new { role = "tool", toolCallId = "r1", text = page },
             },
-        })).RootElement);
+        })));
 
         // Quoted from a Chinese page.
         Assert.Null(OtherLanguageAnswer.Asking("페이지 제목은 «扩大到河边» 이고, 산책로를 늘린다는 내용입니다.", WithPage("이 페이지 요약해 줘", "Title: 扩大到河边\nText:\n…")));

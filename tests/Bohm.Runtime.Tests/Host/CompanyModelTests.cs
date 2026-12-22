@@ -78,7 +78,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
         var first = await RunningHost.StartAsync(dataRoot, configure: o => o with { CompanyModels = list });
         using (var set = await ChooseAsync(first, "cpu", "tiny")) HttpAssert.Status(HttpStatusCode.OK, set);
         // the provider id of the listed server, not its name in the list
-        Assert.Equal("cpu", JsonDocument.Parse(File.ReadAllText(Path.Combine(dataRoot, "answer-model.json"))).RootElement.GetProperty("provider").GetString());
+        Assert.Equal("cpu", JsonElement.Parse(File.ReadAllText(Path.Combine(dataRoot, "answer-model.json"))).GetProperty("provider").GetString());
         await first.StopKeepingDataAsync();
 
         await using var second = await RunningHost.StartAsync(dataRoot, configure: o => o with { CompanyModels = list });
@@ -152,17 +152,17 @@ public sealed class CompanyModelTests : IAsyncLifetime
             """{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var choice = Assert.Single(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("choices").EnumerateArray());
+        var choice = Assert.Single(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("choices").EnumerateArray());
         Assert.Equal(FakeProvider.Reply, choice.GetProperty("message").GetProperty("content").GetString());
 
         var request = Assert.Single(_server.Received);
         Assert.Equal("/v1/chat/completions", request.PathAndQuery);
-        Assert.Equal("set-model", JsonDocument.Parse(request.Body).RootElement.GetProperty("model").GetString()); // the server's model, not the one the app named
+        Assert.Equal("set-model", JsonElement.Parse(request.Body).GetProperty("model").GetString()); // the server's model, not the one the app named
         if (withKey) Assert.Equal($"Bearer {ServerKey}", request.Headers["Authorization"]);
         else Assert.False(request.Headers.ContainsKey("Authorization")); // no made-up key is sent
         Assert.Empty(_local.Calls); // the organization's server comes first
 
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(_server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -187,7 +187,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
         Assert.Contains("filename=recording.webm", asked.Body, StringComparison.Ordinal);
         Assert.Equal($"Bearer {ServerKey}", asked.Headers["Authorization"]);
 
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(_server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -201,7 +201,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
         using var response = await PostFormFromAppAsync(host, app, "/__bohm/llm/api.openai.com/v1/audio/transcriptions", [1, 2, 3], ("model", "whisper-1"));
 
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        Assert.Equal("local_model_unavailable", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal("local_model_unavailable", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error").GetProperty("code").GetString());
         Assert.Empty(_server.Asked); // only the list was asked
     }
 
@@ -229,7 +229,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
             """{"model":"claude-x","max_tokens":64,"messages":[{"role":"user","content":"Hello?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("message", body.GetProperty("type").GetString());
         Assert.Equal(FakeProvider.Reply, Assert.Single(body.GetProperty("content").EnumerateArray()).GetProperty("text").GetString());
         Assert.Equal("/v1/chat/completions", Assert.Single(_server.Received).PathAndQuery);
@@ -246,7 +246,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
             """{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_company_model_failed", error.GetProperty("type").GetString());
         Assert.Contains("model overloaded", error.GetProperty("message").GetString(), StringComparison.Ordinal); // the server's own reason reaches the app
     }
@@ -256,7 +256,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
     {
         await using var host = await StartAsync(fixedAtStart: true);
         using (var key = await host.ControlClient().PutAsync("/__control/llm/openai/key", new StringContent("sk-real-0123456789"))) HttpAssert.Status(HttpStatusCode.OK, key);
-        var providers = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray()
+        var providers = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray()
             .ToDictionary(p => p.GetProperty("id").GetString()!);
         Assert.Equal(JsonValueKind.Null, providers["openai"].GetProperty("answeredBy").ValueKind);
         Assert.Equal("company", providers["anthropic"].GetProperty("answeredBy").GetString());
@@ -283,10 +283,10 @@ public sealed class CompanyModelTests : IAsyncLifetime
         HttpAssert.Status(HttpStatusCode.OK, response);
         var request = Assert.Single(_server.Received);
         Assert.Equal("/v1/chat/completions", request.PathAndQuery);
-        Assert.Equal("the-apps-own-choice", JsonDocument.Parse(request.Body).RootElement.GetProperty("model").GetString()); // relayed, not bridged
+        Assert.Equal("the-apps-own-choice", JsonElement.Parse(request.Body).GetProperty("model").GetString()); // relayed, not bridged
         if (withKey) Assert.Equal($"Bearer {ServerKey}", request.Headers["Authorization"]);
         else Assert.False(request.Headers.ContainsKey("Authorization")); // the page's placeholder never goes on
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(_server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -368,7 +368,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
         using (var chosen = await ChooseAsync(first, "cpu", "tiny"))
         {
             HttpAssert.Status(HttpStatusCode.OK, chosen);
-            var now = JsonDocument.Parse(await chosen.Content.ReadAsStringAsync()).RootElement;
+            var now = JsonElement.Parse(await chosen.Content.ReadAsStringAsync());
             Assert.Equal(("cpu", "tiny", 512), (now.GetProperty("provider").GetString(), now.GetProperty("model").GetString(), now.GetProperty("maxTokens").GetInt32()));
         }
 
@@ -404,7 +404,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
             """{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello?"}]}"""))
             HttpAssert.Status(HttpStatusCode.OK, response);
         var request = Assert.Single(_server.Received);
-        Assert.Equal("small", JsonDocument.Parse(request.Body).RootElement.GetProperty("model").GetString());
+        Assert.Equal("small", JsonElement.Parse(request.Body).GetProperty("model").GetString());
         Assert.False(request.Headers.ContainsKey("Authorization")); // the other server's key does not go
 
         _server.Received.Clear();
@@ -443,7 +443,7 @@ public sealed class CompanyModelTests : IAsyncLifetime
     }
 
     private static async Task<JsonElement> GetAsync(RunningHost host) =>
-        JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model")).RootElement.Clone();
+        JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/answer-model"));
 
     private static Task<HttpResponseMessage> ChooseAsync(RunningHost host, string provider, string model) =>
         host.ControlClient().PutAsync("/__control/llm/answer-model",

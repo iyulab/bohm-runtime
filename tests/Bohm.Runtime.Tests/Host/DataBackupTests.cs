@@ -23,7 +23,7 @@ public sealed class DataBackupTests
     }
 
     private static async Task<JsonElement> JsonOf(HttpResponseMessage response) =>
-        JsonDocument.Parse(await response.Content.ReadAsStringAsync(Cancel)).RootElement.Clone();
+        JsonElement.Parse(await response.Content.ReadAsStringAsync(Cancel));
 
     /// <summary>A data root as a person leaves it: one application with records and two revisions, choices, and what must not travel.</summary>
     private static async Task<(RunningHost Host, string Id)> UsedAsync()

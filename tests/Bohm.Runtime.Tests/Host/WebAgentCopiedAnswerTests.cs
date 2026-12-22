@@ -41,14 +41,14 @@ public sealed class WebAgentCopiedAnswerTests : IDisposable
     [Fact]
     public void An_answer_made_of_the_pages_lines_is_a_copy_and_a_summary_that_quotes_one_is_not()
     {
-        var conversation = WebAgent.ParseConversation(JsonDocument.Parse(Conversation("Summarize this page")).RootElement);
+        var conversation = WebAgent.ParseConversation(JsonElement.Parse(Conversation("Summarize this page")));
 
         Assert.True(CopiedAnswer.Copies("Path extended\n\n" + string.Join("\n\n", Paragraphs), conversation));
         var quoting = string.Join("\n\n", Enumerable.Repeat(Summary, 4)) + "\n\n> " + Paragraphs[2];
         Assert.True(quoting.Length >= CopiedAnswer.ShortestCopy);
         Assert.False(CopiedAnswer.Copies(quoting, conversation));
         // Nothing read, nothing to copy from.
-        Assert.False(CopiedAnswer.Copies(string.Join("\n\n", Paragraphs), WebAgent.ParseConversation(JsonDocument.Parse("""{"messages":[{"role":"user","text":"q"}]}""").RootElement)));
+        Assert.False(CopiedAnswer.Copies(string.Join("\n\n", Paragraphs), WebAgent.ParseConversation(JsonElement.Parse("""{"messages":[{"role":"user","text":"q"}]}"""))));
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public sealed class WebAgentCopiedAnswerTests : IDisposable
         var restarts = 0;
 
         var turn = await WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown,
-            WebAgent.ParseConversation(JsonDocument.Parse(Conversation("이 페이지 요약해 줘")).RootElement), DateTimeOffset.UnixEpoch,
+            WebAgent.ParseConversation(JsonElement.Parse(Conversation("이 페이지 요약해 줘"))), DateTimeOffset.UnixEpoch,
             (text, _) => { pieces.Add(text); return Task.CompletedTask; }, TestContext.Current.CancellationToken,
             onRestart: _ => { restarts++; pieces.Clear(); return Task.CompletedTask; });
 
@@ -84,7 +84,7 @@ public sealed class WebAgentCopiedAnswerTests : IDisposable
         _model.Script.Enqueue(new TextContent(copy));
 
         var turn = await WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown,
-            WebAgent.ParseConversation(JsonDocument.Parse(Conversation("Show me the article text")).RootElement), DateTimeOffset.UnixEpoch,
+            WebAgent.ParseConversation(JsonElement.Parse(Conversation("Show me the article text"))), DateTimeOffset.UnixEpoch,
             null, TestContext.Current.CancellationToken);
 
         Assert.Equal(copy, turn.Text);
@@ -97,7 +97,7 @@ public sealed class WebAgentCopiedAnswerTests : IDisposable
         _model.Script.Enqueue(new TextContent(Summary));
 
         var turn = await WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown,
-            WebAgent.ParseConversation(JsonDocument.Parse(Conversation("이 페이지 요약해 줘")).RootElement), DateTimeOffset.UnixEpoch,
+            WebAgent.ParseConversation(JsonElement.Parse(Conversation("이 페이지 요약해 줘"))), DateTimeOffset.UnixEpoch,
             null, TestContext.Current.CancellationToken, onRestart: _ => throw new InvalidOperationException("not restarted"));
 
         Assert.Equal(Summary, turn.Text);

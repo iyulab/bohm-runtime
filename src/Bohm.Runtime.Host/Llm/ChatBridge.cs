@@ -114,7 +114,7 @@ internal static class ChatBridges
     public static System.Text.Json.Nodes.JsonObject ArgumentsNode(IDictionary<string, object?>? arguments) =>
         arguments is null
             ? []
-            : System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(arguments, AIJsonUtilities.DefaultOptions.GetTypeInfo(typeof(IDictionary<string, object?>))))!.AsObject();
+            : System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(arguments, AIJsonUtilities.DefaultOptions.GetTypeInfo<IDictionary<string, object?>>()))!.AsObject();
 
     /// <summary>A tool the application declares: the model only proposes a call, which goes back to the application.</summary>
     public static AITool Declaration(string name, string? description, JsonElement? schema) =>

@@ -55,7 +55,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("chat.completion", body.GetProperty("object").GetString());
         var choice = Assert.Single(body.GetProperty("choices").EnumerateArray());
         Assert.Equal("assistant", choice.GetProperty("message").GetProperty("role").GetString());
@@ -76,9 +76,9 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         Assert.Equal(["\n\n"], call.Options.StopSequences!);
 
         Assert.Empty(_provider.Received);
-        var egress = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement;
+        var egress = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress"));
         Assert.Empty(egress.GetProperty("sent").EnumerateArray());
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status"));
         Assert.Empty(status.GetProperty("needsKey").EnumerateArray());
     }
 
@@ -100,15 +100,15 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         Assert.Equal("text/event-stream", response.Content.Headers.ContentType!.MediaType);
         Assert.Equal("[DONE]", events[^1]);
         var text = string.Concat(events[..^1]
-            .Select(e => JsonDocument.Parse(e).RootElement)
+            .Select(e => JsonElement.Parse(e))
             .Select(e => Assert.Single(e.GetProperty("choices").EnumerateArray()).GetProperty("delta"))
             .Select(d => d.TryGetProperty("content", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString() : ""));
         Assert.Equal("Paris", text);
-        Assert.All(events[..^1], e => Assert.Equal("chat.completion.chunk", JsonDocument.Parse(e).RootElement.GetProperty("object").GetString()));
-        var ids = events[..^1].Select(e => JsonDocument.Parse(e).RootElement.GetProperty("id").GetString()).Distinct().ToList();
+        Assert.All(events[..^1], e => Assert.Equal("chat.completion.chunk", JsonElement.Parse(e).GetProperty("object").GetString()));
+        var ids = events[..^1].Select(e => JsonElement.Parse(e).GetProperty("id").GetString()).Distinct().ToList();
         Assert.StartsWith("chatcmpl-", Assert.Single(ids), StringComparison.Ordinal);
-        Assert.All(events[..^1], e => Assert.True(JsonDocument.Parse(e).RootElement.GetProperty("created").GetInt64() > 1_700_000_000));
-        Assert.All(events[..^1], e => Assert.False(Assert.Single(JsonDocument.Parse(e).RootElement.GetProperty("choices").EnumerateArray()).GetProperty("delta").TryGetProperty("tool_calls", out _)));
+        Assert.All(events[..^1], e => Assert.True(JsonElement.Parse(e).GetProperty("created").GetInt64() > 1_700_000_000));
+        Assert.All(events[..^1], e => Assert.False(Assert.Single(JsonElement.Parse(e).GetProperty("choices").EnumerateArray()).GetProperty("delta").TryGetProperty("tool_calls", out _)));
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
 
         HttpAssert.Status(HttpStatusCode.Unauthorized, response);
         Assert.Empty(_model.Calls);
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status"));
         Assert.Equal(["openai"], status.GetProperty("needsKey").EnumerateArray().Select(e => e.GetString()));
     }
 
@@ -147,11 +147,11 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         HttpAssert.Status(HttpStatusCode.OK, response);
         var tool = Assert.Single(Assert.Single(_model.Calls).Options!.Tools!);
         Assert.Equal("get_weather", tool.Name);
-        var choice = Assert.Single(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("choices").EnumerateArray());
+        var choice = Assert.Single(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("choices").EnumerateArray());
         var toolCall = Assert.Single(choice.GetProperty("message").GetProperty("tool_calls").EnumerateArray());
         Assert.Equal("call-1", toolCall.GetProperty("id").GetString());
         Assert.Equal("get_weather", toolCall.GetProperty("function").GetProperty("name").GetString());
-        Assert.Equal("Seoul", JsonDocument.Parse(toolCall.GetProperty("function").GetProperty("arguments").GetString()!).RootElement.GetProperty("city").GetString());
+        Assert.Equal("Seoul", JsonElement.Parse(toolCall.GetProperty("function").GetProperty("arguments").GetString()!).GetProperty("city").GetString());
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         using var response = await PostAsync("/__bohm/llm/api.openai.com/v1/chat/completions", """{"model":"m"}""");
 
         HttpAssert.Status(HttpStatusCode.BadRequest, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_invalid_request", error.GetProperty("type").GetString());
         Assert.Empty(_model.Calls);
     }
@@ -183,7 +183,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         using var response = await host.ClientForApp(app).SendAsync(request);
 
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_local_model_unavailable", error.GetProperty("type").GetString());
         Assert.Contains("no-such-model.gguf", error.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
@@ -191,12 +191,12 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
     [Fact]
     public async Task The_control_api_says_which_providers_the_local_model_answers()
     {
-        var providers = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray()
+        var providers = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray()
             .ToDictionary(p => p.GetProperty("id").GetString()!, p => p.GetProperty("answeredBy").GetString());
         Assert.All(providers.Values, by => Assert.Equal("local", by)); // OpenAI-shaped, Anthropic and Gemini alike
 
         using var put = await _host.ControlClient().PutAsync("/__control/llm/openai/key", new StringContent(RealKey));
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await put.Content.ReadAsStringAsync()).RootElement.GetProperty("answeredBy").ValueKind);
+        Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await put.Content.ReadAsStringAsync()).GetProperty("answeredBy").ValueKind);
     }
 
     [Fact]
@@ -209,28 +209,28 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         try
         {
             var first = await RunningHost.StartAsync(dataRoot);
-            var none = JsonDocument.Parse(await first.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement;
+            var none = JsonElement.Parse(await first.ControlClient().GetStringAsync("/__control/llm/local-model"));
             Assert.Equal(JsonValueKind.Null, none.GetProperty("modelPath").ValueKind);
             Assert.False(none.GetProperty("fixed").GetBoolean());
 
             using var chosen = await first.ControlClient().PutAsync("/__control/llm/local-model", new StringContent(model));
             HttpAssert.Status(HttpStatusCode.OK, chosen);
-            Assert.Equal(model, JsonDocument.Parse(await chosen.Content.ReadAsStringAsync()).RootElement.GetProperty("modelPath").GetString());
-            var openai = JsonDocument.Parse(await first.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray()
+            Assert.Equal(model, JsonElement.Parse(await chosen.Content.ReadAsStringAsync()).GetProperty("modelPath").GetString());
+            var openai = JsonElement.Parse(await first.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray()
                 .Single(p => p.GetProperty("id").GetString() == "openai");
             Assert.Equal("local", openai.GetProperty("answeredBy").GetString());
             await first.StopKeepingDataAsync(); // the data root stays for the second launch
 
             await using var second = await RunningHost.StartAsync(dataRoot);
-            var remembered = JsonDocument.Parse(await second.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement;
+            var remembered = JsonElement.Parse(await second.ControlClient().GetStringAsync("/__control/llm/local-model"));
             Assert.Equal(model, remembered.GetProperty("modelPath").GetString());
             Assert.False(remembered.GetProperty("loaded").GetBoolean());
 
             using var cleared = await second.ControlClient().DeleteAsync("/__control/llm/local-model");
             HttpAssert.Status(HttpStatusCode.OK, cleared);
-            Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await cleared.Content.ReadAsStringAsync()).RootElement.GetProperty("modelPath").ValueKind);
+            Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await cleared.Content.ReadAsStringAsync()).GetProperty("modelPath").ValueKind);
             Assert.False(File.Exists(Path.Combine(dataRoot, "local-model.json")));
-            Assert.All(JsonDocument.Parse(await second.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray(),
+            Assert.All(JsonElement.Parse(await second.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray(),
                 p => Assert.Equal(JsonValueKind.Null, p.GetProperty("answeredBy").ValueKind));
         }
         finally
@@ -266,7 +266,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
             HttpAssert.Status(HttpStatusCode.Accepted, started);
             var failed = await EventuallyAsync(async () =>
             {
-                var view = JsonDocument.Parse(await client.GetStringAsync("/__control/llm/local-model")).RootElement;
+                var view = JsonElement.Parse(await client.GetStringAsync("/__control/llm/local-model"));
                 return view.GetProperty("loading").GetBoolean() ? null : view;
             });
             Assert.False(failed.GetProperty("loaded").GetBoolean());
@@ -274,7 +274,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
             Assert.Equal("server-missing", failed.GetProperty("failure").GetProperty("reason").GetString());
 
             using var again = await client.PutAsync("/__control/llm/local-model", new StringContent(model));
-            Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await again.Content.ReadAsStringAsync()).RootElement.GetProperty("failure").ValueKind);
+            Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await again.Content.ReadAsStringAsync()).GetProperty("failure").ValueKind);
         }
         finally
         {
@@ -296,7 +296,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
 
         var failed = await EventuallyAsync(async () =>
         {
-            var view = JsonDocument.Parse(await client.GetStringAsync("/__control/llm/local-model")).RootElement;
+            var view = JsonElement.Parse(await client.GetStringAsync("/__control/llm/local-model"));
             return view.GetProperty("loading").GetBoolean() ? null : view;
         }, TimeSpan.FromSeconds(5));
         var failure = failed.GetProperty("failure");
@@ -321,7 +321,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
 
             var failed = await EventuallyAsync(async () =>
             {
-                var view = JsonDocument.Parse(await client.GetStringAsync("/__control/llm/local-model")).RootElement;
+                var view = JsonElement.Parse(await client.GetStringAsync("/__control/llm/local-model"));
                 return view.GetProperty("loading").GetBoolean() ? null : view;
             }, TimeSpan.FromSeconds(5));
             Assert.False(failed.GetProperty("loaded").GetBoolean());
@@ -347,7 +347,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
 
         var view = await EventuallyAsync(async () =>
         {
-            var v = JsonDocument.Parse(await client.GetStringAsync("/__control/llm/local-model")).RootElement;
+            var v = JsonElement.Parse(await client.GetStringAsync("/__control/llm/local-model"));
             return v.GetProperty("loading").GetBoolean() ? null : v;
         }, TimeSpan.FromMinutes(5));
         Assert.True(view.GetProperty("loaded").GetBoolean(), view.GetProperty("failure").ToString());
@@ -430,7 +430,7 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         using var response = await _host.ControlClient().DeleteAsync("/__control/llm/local-model");
 
         HttpAssert.Status(HttpStatusCode.Conflict, response);
-        Assert.True(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/llm/local-model")).RootElement.GetProperty("fixed").GetBoolean());
+        Assert.True(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/llm/local-model")).GetProperty("fixed").GetBoolean());
     }
 
     /// <summary>
@@ -465,10 +465,10 @@ public sealed class LocalModelBridgeTests : IAsyncLifetime
         using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var content = Assert.Single(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("choices").EnumerateArray())
+        var content = Assert.Single(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("choices").EnumerateArray())
             .GetProperty("message").GetProperty("content").GetString();
         Assert.Contains("Paris", content, StringComparison.OrdinalIgnoreCase);
-        var egress = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement;
+        var egress = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress"));
         Assert.Empty(egress.GetProperty("sent").EnumerateArray());
     }
 

@@ -36,7 +36,7 @@ public sealed class ProviderControlTests : IAsyncLifetime
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         using var response = await _host.ControlClient().SendAsync(request);
         var text = await response.Content.ReadAsStringAsync();
-        return (response.StatusCode, text.Length > 0 ? JsonDocument.Parse(text).RootElement.Clone() : default);
+        return (response.StatusCode, text.Length > 0 ? JsonElement.Parse(text) : default);
     }
 
     private async Task<JsonElement> ListAsync() => (await SendAsync(HttpMethod.Get, "/__control/llm")).Body;

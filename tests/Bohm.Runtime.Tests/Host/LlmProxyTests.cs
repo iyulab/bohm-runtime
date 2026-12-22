@@ -45,12 +45,12 @@ public sealed class LlmProxyTests : IAsyncLifetime
         using var response = await SendAsync(HttpMethod.Post, "/__bohm/llm/api.openai.com/v1/chat/completions", """{"model":"m"}""", bearer: Placeholder);
 
         HttpAssert.Status(HttpStatusCode.Unauthorized, response);
-        var error = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("error");
+        var error = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("error");
         Assert.Equal("bohm_no_key", error.GetProperty("type").GetString());
         Assert.Contains("OpenAI", error.GetProperty("message").GetString(), StringComparison.Ordinal);
         Assert.Empty(_provider.Received);
 
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/status"));
         Assert.Equal(["openai"], status.GetProperty("needsKey").EnumerateArray().Select(e => e.GetString()));
     }
 
@@ -82,7 +82,7 @@ public sealed class LlmProxyTests : IAsyncLifetime
         (await SendAsync(HttpMethod.Post, "/__bohm/llm/api.openai.com/v1/chat/completions", "{}", bearer: Placeholder)).Dispose();
         (await SendAsync(HttpMethod.Post, "/__bohm/llm/api.openai.com/v1/chat/completions", "{}", bearer: Placeholder)).Dispose();
 
-        var egress = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/egress")).RootElement;
+        var egress = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/egress"));
         var sent = Assert.Single(egress.GetProperty("sent").EnumerateArray());
         Assert.Equal(_provider.Address.Authority, sent.GetProperty("host").GetString()); // the stand-in (with its port), not the name the app used
         Assert.Equal(2, sent.GetProperty("count").GetInt32());
@@ -178,7 +178,7 @@ public sealed class LlmProxyTests : IAsyncLifetime
         using var response = await host.ClientForApp(app).SendAsync(request);
 
         HttpAssert.Status(HttpStatusCode.BadGateway, response);
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("error", body.GetProperty("type").GetString());
         Assert.Equal("bohm_unreachable", body.GetProperty("error").GetProperty("type").GetString());
     }
@@ -191,11 +191,11 @@ public sealed class LlmProxyTests : IAsyncLifetime
         var text = await _host.ControlClient().GetStringAsync("/__control/llm");
 
         Assert.DoesNotContain(RealKey, text, StringComparison.Ordinal);
-        var openai = JsonDocument.Parse(text).RootElement.EnumerateArray().Single(p => p.GetProperty("id").GetString() == "openai");
+        var openai = JsonElement.Parse(text).EnumerateArray().Single(p => p.GetProperty("id").GetString() == "openai");
         Assert.True(openai.GetProperty("connected").GetBoolean());
 
         using var removed = await _host.ControlClient().DeleteAsync("/__control/llm/openai/key");
-        Assert.DoesNotContain(JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/llm")).RootElement.EnumerateArray(),
+        Assert.DoesNotContain(JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/llm")).EnumerateArray(),
             p => p.GetProperty("connected").GetBoolean());
     }
 

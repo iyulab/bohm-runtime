@@ -33,9 +33,15 @@ public sealed class AskingVaultTests
         store.Write("other", "open");
         var vault = new AskingVault(store, TimeSpan.FromSeconds(1));
 
+        // A screen that shows whether there is a key does not wait for the answer: with a patience of minutes it still comes back,
+        // and a busy machine has all of that margin.
+        var glanced = new Store();
+        var unhurried = new AskingVault(glanced, TimeSpan.FromMinutes(5));
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        Assert.True(vault.Holds("asked")); // a screen that shows whether there is a key does not wait for the answer
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(900), clock.Elapsed.ToString());
+        Assert.True(unhurried.Holds("asked"));
+        Assert.True(clock.Elapsed < TimeSpan.FromMinutes(1), clock.Elapsed.ToString());
+        glanced.Answered.Set();
+
         Assert.Equal("vault-asking", Assert.Throws<VaultUnavailableException>(() => vault.Read("asked")).Reason);
         Assert.True(vault.Holds("asked"));
         Assert.Throws<VaultUnavailableException>(() => vault.Write("asked", "new"));

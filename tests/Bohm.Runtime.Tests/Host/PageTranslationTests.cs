@@ -50,14 +50,14 @@ public sealed class PageTranslationTests
         using var response = await TranslateAsync(host, """{"texts":["Hello"," world"],"to":"ko"}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var answer = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(["안녕하세요", "세계"], answer.GetProperty("texts").EnumerateArray().Select(e => e.GetString()!));
         Assert.Equal("organization/org-model", answer.GetProperty("model").GetString());
         var asked = Assert.Single(server.Asked, r => r.Body.Contains(Instruction, StringComparison.Ordinal));
         Assert.Contains("json_object", asked.Body, StringComparison.Ordinal);
         Assert.Contains("Hello", asked.Body, StringComparison.Ordinal);
         // Counted as sent, like a web question.
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -71,7 +71,7 @@ public sealed class PageTranslationTests
         using var response = await TranslateAsync(host, """{"texts":["Hello"," world"],"to":"ko"}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var texts = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("texts");
+        var texts = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("texts");
         Assert.Equal("안녕하세요 세계", texts[0].GetString());
         Assert.Equal(JsonValueKind.Null, texts[1].ValueKind);
         var asked = server.Asked.Where(r => r.Body.Contains(Instruction, StringComparison.Ordinal)).ToList();
@@ -89,7 +89,7 @@ public sealed class PageTranslationTests
         using var response = await TranslateAsync(host, """{"texts":["Hello"," world"],"to":"ko"}""");
 
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        Assert.Equal("translate-failed", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("translate-failed", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         Assert.Equal(2, server.Asked.Count(r => r.Body.Contains(Instruction, StringComparison.Ordinal)));
     }
 
@@ -122,7 +122,7 @@ public sealed class PageTranslationTests
         using var response = await TranslateAsync(host, """{"texts":["Weather forecast","Tomorrow will be sunny with a high of 21 degrees.","Contact us","Seoul"],"to":"ko"}""");
 
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-        var texts = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("texts").EnumerateArray().Select(e => e.GetString()).ToList();
+        var texts = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("texts").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Equal(4, texts.Count);
         Assert.All(texts.Take(3), text => Assert.Matches("[가-힣]", text ?? ""));
         Assert.Contains("21", texts[1] ?? "", StringComparison.Ordinal);
@@ -132,7 +132,7 @@ public sealed class PageTranslationTests
         var started = System.Diagnostics.Stopwatch.StartNew();
         using var batch = await TranslateAsync(host, JsonSerializer.Serialize(new { texts = many, to = "ko" }));
         Assert.True(batch.IsSuccessStatusCode, await batch.Content.ReadAsStringAsync());
-        var back = JsonDocument.Parse(await batch.Content.ReadAsStringAsync()).RootElement.GetProperty("texts").EnumerateArray().Select(e => e.GetString()).ToList();
+        var back = JsonElement.Parse(await batch.Content.ReadAsStringAsync()).GetProperty("texts").EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Equal(60, back.Count);
         var korean = back.Count(text => text is not null && System.Text.RegularExpressions.Regex.IsMatch(text, "[가-힣]"));
         TestContext.Current.SendDiagnosticMessage($"60 pieces: {korean} translated in {started.Elapsed.TotalSeconds:0} s");

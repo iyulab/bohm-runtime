@@ -46,7 +46,7 @@ public interface ISpeechModelSource
 internal sealed class LMSupplySpeechModelSource : ISpeechModelSource
 {
     /// <summary>The library's alias for Whisper Small (about 970 MB).</summary>
-    internal const string Model = "quality";
+    internal const string Model = "balanced";
 
     private static readonly Lock RuntimeLock = new();
     private static string? s_runtimeDirectory;

@@ -31,7 +31,7 @@ public sealed class LocalSpeechTests
         Assert.Equal("local_model_unavailable", ErrorCode(await response.Content.ReadAsStringAsync()));
         Assert.Equal(0, source.Loads);
         Assert.Empty(Sent(await EgressAsync(host)));
-        var status = JsonDocument.Parse(await host.ControlClient().GetStringAsync($"/__control/apps/{app}/status")).RootElement;
+        var status = JsonElement.Parse(await host.ControlClient().GetStringAsync($"/__control/apps/{app}/status"));
         Assert.True(status.GetProperty("needsSpeechModel").GetBoolean());
     }
 
@@ -46,7 +46,7 @@ public sealed class LocalSpeechTests
         using var text = await PostRecordingAsync(host, app, [7, 8, 9], ("model", "whisper-1"), ("response_format", "text"));
 
         HttpAssert.Status(HttpStatusCode.OK, json);
-        Assert.Equal("heard 3 bytes in ko", JsonDocument.Parse(await json.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString());
+        Assert.Equal("heard 3 bytes in ko", JsonElement.Parse(await json.Content.ReadAsStringAsync()).GetProperty("text").GetString());
         HttpAssert.Status(HttpStatusCode.OK, text);
         Assert.Equal("heard 3 bytes in (any)", await text.Content.ReadAsStringAsync());
         Assert.Equal(1, source.Loads);                                     // loaded once, then kept
@@ -82,17 +82,17 @@ public sealed class LocalSpeechTests
         var source = new StandIn();
         await using var host = await StartAsync(source, keyless: true);
 
-        var before = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model")).RootElement;
+        var before = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model"));
         Assert.True(before.GetProperty("supported").GetBoolean());
         Assert.False(before.GetProperty("downloaded").GetBoolean());
         using (var described = await host.ControlClient().PostAsync("/__control/llm/speech-model/describe", null))
-            Assert.Equal(253, JsonDocument.Parse(await described.Content.ReadAsStringAsync()).RootElement.GetProperty("sizeBytes").GetInt64());
+            Assert.Equal(253, JsonElement.Parse(await described.Content.ReadAsStringAsync()).GetProperty("sizeBytes").GetInt64());
 
         using (var started = await host.ControlClient().PostAsync("/__control/llm/speech-model/download", null))
             HttpAssert.Status(HttpStatusCode.Accepted, started);
         await host.Services.GetRequiredService<LocalSpeech>().Settled;
 
-        var after = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model")).RootElement;
+        var after = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model"));
         Assert.True(after.GetProperty("downloaded").GetBoolean());
         Assert.True(after.GetProperty("loaded").GetBoolean());
         Assert.Equal(JsonValueKind.Null, after.GetProperty("download").ValueKind);
@@ -118,7 +118,7 @@ public sealed class LocalSpeechTests
             HttpAssert.Status(HttpStatusCode.Accepted, started);
         await host.Services.GetRequiredService<LocalSpeech>().Settled;
 
-        var view = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model")).RootElement;
+        var view = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model"));
         Assert.False(view.GetProperty("downloaded").GetBoolean());
         Assert.Equal("unreachable", view.GetProperty("download").GetProperty("failure").GetString());
     }
@@ -128,7 +128,7 @@ public sealed class LocalSpeechTests
     {
         await using var host = await RunningHost.StartAsync(configure: o => o with { LocalModel = new LocalModelOptions { ModelPath = "unused.gguf", Client = new FakeChatModel() } });
 
-        var view = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model")).RootElement;
+        var view = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/llm/speech-model"));
         Assert.False(view.GetProperty("supported").GetBoolean());
         using var started = await host.ControlClient().PostAsync("/__control/llm/speech-model/download", null);
         HttpAssert.Status(HttpStatusCode.Conflict, started);
@@ -136,7 +136,7 @@ public sealed class LocalSpeechTests
         var app = await host.AdoptAsync(App);
         using var response = await PostRecordingAsync(host, app, [1]);
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, response);
-        var status = JsonDocument.Parse(await host.ControlClient().GetStringAsync($"/__control/apps/{app}/status")).RootElement;
+        var status = JsonElement.Parse(await host.ControlClient().GetStringAsync($"/__control/apps/{app}/status"));
         Assert.False(status.GetProperty("needsSpeechModel").GetBoolean()); // nothing the shell could offer
     }
 
@@ -153,7 +153,7 @@ public sealed class LocalSpeechTests
             .FirstOrDefault(d => File.Exists(Path.Combine(d, onnxRuntime)));
         Assert.SkipUnless(native is not null, "No native ONNX Runtime next to the tests.");
         var source = new LMSupplySpeechModelSource(native);
-        Assert.SkipUnless(await source.Artifacts.IsAvailableOfflineAsync("quality"), "The speech model is not in the model library's cache.");
+        Assert.SkipUnless(await source.Artifacts.IsAvailableOfflineAsync("balanced"), "The speech model is not in the model library's cache.");
         await using var host = await RunningHost.StartAsync(configure: o => o with
         {
             SpeechModelSource = source,
@@ -165,7 +165,7 @@ public sealed class LocalSpeechTests
             await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Host", "Speech", "spoken-ko.webm")), ("model", "whisper-1"), ("language", "ko"));
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var text = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString();
+        var text = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("text").GetString();
         Assert.Contains("소화기", text, StringComparison.Ordinal);
         Assert.Contains("교체", text, StringComparison.Ordinal);
     }
@@ -192,10 +192,10 @@ public sealed class LocalSpeechTests
         return await host.ClientForApp(app).SendAsync(request);
     }
 
-    private static string? ErrorCode(string body) => JsonDocument.Parse(body).RootElement.GetProperty("error").GetProperty("code").GetString();
+    private static string? ErrorCode(string body) => JsonElement.Parse(body).GetProperty("error").GetProperty("code").GetString();
 
     private static async Task<JsonElement> EgressAsync(RunningHost host) =>
-        JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.Clone();
+        JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress"));
 
     private static List<string?> Sent(JsonElement egress) => egress.GetProperty("sent").EnumerateArray().Select(s => s.GetProperty("host").GetString()).ToList();
 
@@ -217,7 +217,7 @@ public sealed class LocalSpeechTests
 
         public string Host => "speech.example";
 
-        public string Model => "quality";
+        public string Model => "balanced";
 
         public IModelArtifacts Artifacts { get; }
 

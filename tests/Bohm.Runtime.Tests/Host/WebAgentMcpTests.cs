@@ -86,7 +86,7 @@ public sealed class WebAgentMcpTests : IDisposable
         _model.Script.Enqueue(new FunctionCallContent("m1", WebAgentAliasOf("mcp__chat__message.send"), new Dictionary<string, object?> { ["text"] = "hi" }));
 
         var turn = await WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown,
-            WebAgent.ParseConversation(JsonDocument.Parse("""{"messages":[{"role":"user","text":"Send hi."}]}""").RootElement),
+            WebAgent.ParseConversation(JsonElement.Parse("""{"messages":[{"role":"user","text":"Send hi."}]}""")),
             DateTimeOffset.UnixEpoch, null, TestContext.Current.CancellationToken, mcp: [dotted]);
 
         var offered = Assert.Single(_model.Calls).Options!.Tools!.Select(t => t.Name).ToList();
@@ -100,13 +100,13 @@ public sealed class WebAgentMcpTests : IDisposable
     [Fact]
     public void An_mcp_result_is_its_text_parts_and_an_error_result_is_a_failure()
     {
-        Assert.Equal(("한 줄\n둘째 줄", false), Bohm.Runtime.Host.Control.ControlPlane.McpResultText(JsonDocument.Parse("""{"content":[{"type":"text","text":"한 줄"},{"type":"image","data":"x"},{"type":"text","text":"둘째 줄"}]}""").RootElement));
-        Assert.Equal(("없는 파일", true), Bohm.Runtime.Host.Control.ControlPlane.McpResultText(JsonDocument.Parse("""{"content":[{"type":"text","text":"없는 파일"}],"isError":true}""").RootElement));
-        Assert.Equal(("""{"rows":["가"]}""", false), Bohm.Runtime.Host.Control.ControlPlane.McpResultText(JsonDocument.Parse("""{"rows":["가"]}""").RootElement));
+        Assert.Equal(("한 줄\n둘째 줄", false), Bohm.Runtime.Host.Control.ControlPlane.McpResultText(JsonElement.Parse("""{"content":[{"type":"text","text":"한 줄"},{"type":"image","data":"x"},{"type":"text","text":"둘째 줄"}]}""")));
+        Assert.Equal(("없는 파일", true), Bohm.Runtime.Host.Control.ControlPlane.McpResultText(JsonElement.Parse("""{"content":[{"type":"text","text":"없는 파일"}],"isError":true}""")));
+        Assert.Equal(("""{"rows":["가"]}""", false), Bohm.Runtime.Host.Control.ControlPlane.McpResultText(JsonElement.Parse("""{"rows":["가"]}""")));
         Assert.Equal(("그대로", false), Bohm.Runtime.Host.Control.ControlPlane.McpResultText("그대로"));
     }
 
     private Task<TurnResult> TurnAsync(string conversation, bool onThisComputer) =>
-        WebAgent.RunTurnAsync(_model, "test", onThisComputer, ModelLimits.Unknown, WebAgent.ParseConversation(JsonDocument.Parse(conversation).RootElement),
+        WebAgent.RunTurnAsync(_model, "test", onThisComputer, ModelLimits.Unknown, WebAgent.ParseConversation(JsonElement.Parse(conversation)),
             DateTimeOffset.UnixEpoch, null, TestContext.Current.CancellationToken, mcp: [Echo]);
 }

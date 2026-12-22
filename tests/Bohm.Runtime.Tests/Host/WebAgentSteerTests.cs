@@ -49,7 +49,7 @@ public sealed class WebAgentSteerTests
 
     private static FunctionCallContent Read(string id, string tab) => new(id, "read_page", new Dictionary<string, object?> { ["tab"] = tab });
 
-    private static List<ChatMessage> Conversation(string json) => WebAgent.ParseConversation(JsonDocument.Parse(json).RootElement);
+    private static List<ChatMessage> Conversation(string json) => WebAgent.ParseConversation(JsonElement.Parse(json));
 
     private static Task<TurnResult> RunAsync(HeldModel model, IReadOnlyList<ChatMessage> conversation, TurnSteering steering, List<(string Id, string Said)> applied) =>
         WebAgent.RunTurnAsync(model, "held", onThisComputer: false, ModelLimits.Unknown, conversation, DateTimeOffset.UnixEpoch, null, TestContext.Current.CancellationToken,
@@ -162,19 +162,19 @@ public sealed class WebAgentSteerTests
         using (var steer = await control.PostAsync("/__control/agent/steer", Json("""{"turn":"q-1","id":"s1","text":"Also check tab 2."}"""), TestContext.Current.CancellationToken))
         {
             HttpAssert.Status(HttpStatusCode.OK, steer);
-            Assert.True(JsonDocument.Parse(await steer.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("accepted").GetBoolean());
+            Assert.True(JsonElement.Parse(await steer.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).GetProperty("accepted").GetBoolean());
         }
 
         // Another turn's name, and a message with no text: not taken.
         using (var other = await control.PostAsync("/__control/agent/steer", Json("""{"turn":"q-2","id":"s2","text":"Hello"}"""), TestContext.Current.CancellationToken))
-            Assert.False(JsonDocument.Parse(await other.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("accepted").GetBoolean());
+            Assert.False(JsonElement.Parse(await other.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).GetProperty("accepted").GetBoolean());
         using (var empty = await control.PostAsync("/__control/agent/steer", Json("""{"turn":"q-1","id":"s3","text":" "}"""), TestContext.Current.CancellationToken))
             HttpAssert.Status(HttpStatusCode.BadRequest, empty);
 
         model.Go.SetResult();
         using var response = await sending;
         var lines = (await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).Split('\n', StringSplitOptions.RemoveEmptyEntries)
-            .Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToList();
+            .Select(line => JsonElement.Parse(line)).ToList();
 
         var steered = Assert.Single(lines, l => l.TryGetProperty("steer", out _));
         Assert.Equal("s1", steered.GetProperty("steer").GetString());
@@ -186,7 +186,7 @@ public sealed class WebAgentSteerTests
 
         // The turn is over: a message now is not taken — the caller sends it with the next.
         using var late = await control.PostAsync("/__control/agent/steer", Json("""{"turn":"q-1","id":"s4","text":"And tab 3?"}"""), TestContext.Current.CancellationToken);
-        Assert.False(JsonDocument.Parse(await late.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("accepted").GetBoolean());
+        Assert.False(JsonElement.Parse(await late.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).GetProperty("accepted").GetBoolean());
     }
 
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");

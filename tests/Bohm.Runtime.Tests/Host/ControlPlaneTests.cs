@@ -39,7 +39,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         HttpAssert.Status(HttpStatusCode.NotFound, unknown);
 
         static async Task<long> AckAsync(HttpClient client, string app, string tab) =>
-            JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{app}/tabs/{tab}")).RootElement.GetProperty("ack").GetInt64();
+            JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{app}/tabs/{tab}")).GetProperty("ack").GetInt64();
     }
 
     [Fact]
@@ -54,7 +54,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var page = await _host.ClientForApp(id).GetAsync("/"))
             HttpAssert.Status(HttpStatusCode.OK, page);
 
-        var days = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement.GetProperty("days");
+        var days = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).GetProperty("days");
         Assert.Equal(1, days.EnumerateArray().Sum(d => d.GetProperty("repaired").GetInt32()));
         // The record says what kind it was, so a repair that lost nothing reads differently from one that did.
         Assert.Equal(1, days.EnumerateArray().Sum(d => d.GetProperty("repairKinds").TryGetProperty("truncated-journal-tail", out var n) ? n.GetInt32() : 0));
@@ -77,7 +77,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             HttpAssert.Status(HttpStatusCode.OK, page);
 
         // Replay stops at the unreadable line — what follows it may have been a Remove or a Clear — and the person's record says so.
-        var kept = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(storageDirectory, "local.json"))).RootElement.GetProperty("items").EnumerateObject().Select(p => p.Name);
+        var kept = JsonElement.Parse(await File.ReadAllTextAsync(Path.Combine(storageDirectory, "local.json"))).GetProperty("items").EnumerateObject().Select(p => p.Name);
         Assert.Equal(["a", "b"], kept.Order());
         Assert.Single(Directory.GetFiles(storageDirectory, "journal.ndjson.unreadable-*"));
         Assert.Equal(1, await RepairKindCountAsync(id, "corrupt-journal"));
@@ -106,13 +106,13 @@ public sealed class ControlPlaneTests : IAsyncLifetime
 
     private async Task<int> RepairLostAsync(string id)
     {
-        var days = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement.GetProperty("days");
+        var days = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).GetProperty("days");
         return days.EnumerateArray().Sum(d => d.GetProperty("repairLost").ValueKind == JsonValueKind.Number ? d.GetProperty("repairLost").GetInt32() : 0);
     }
 
     private async Task<int> RepairKindCountAsync(string id, string kind)
     {
-        var days = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement.GetProperty("days");
+        var days = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).GetProperty("days");
         return days.EnumerateArray().Sum(d => d.GetProperty("repairKinds").TryGetProperty(kind, out var n) ? n.GetInt32() : 0);
     }
 
@@ -125,7 +125,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             await _host.Catalog.ReviseAsync(id, Encoding.UTF8.GetBytes("<p>changed</p>"), null, storage);
         using var client = _host.ControlClient();
 
-        var revisions = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/revisions")).RootElement.EnumerateArray().ToList();
+        var revisions = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/revisions")).EnumerateArray().ToList();
         using var unknown = await client.GetAsync("/__control/apps/0123456789abcdef0123456789abcdef/revisions");
 
         Assert.Equal(["loans.html", null], revisions.Select(r => r.GetProperty("file").GetString()));
@@ -148,7 +148,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
 
         using var client = _host.ControlClient();
         async Task<string?> UndoneAsync() =>
-            JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/revisions")).RootElement[1].GetProperty("undone").GetString();
+            JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/revisions"))[1].GetProperty("undone").GetString();
 
         Assert.Equal("importable", await UndoneAsync());
         using (var undoFirst = await client.PostAsync($"/__control/apps/{id}/revisions/2/undo-import", null))
@@ -179,7 +179,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
     {
         using var client = _host.ControlClient();
         async Task<JsonElement[]> McpItemsAsync() =>
-            [.. JsonDocument.Parse(await client.GetStringAsync("/__control/extensions")).RootElement.GetProperty("items").EnumerateArray().Where(i => i.GetProperty("kind").GetString() == "mcp")];
+            [.. JsonElement.Parse(await client.GetStringAsync("/__control/extensions")).GetProperty("items").EnumerateArray().Where(i => i.GetProperty("kind").GetString() == "mcp")];
         async Task<JsonElement> UntilAsync(string name, Func<JsonElement, bool> settled)
         {
             for (var tries = 0; ; tries++)
@@ -190,7 +190,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             }
         }
 
-        var document = JsonDocument.Parse(await client.GetStringAsync("/__control/extensions/mcp")).RootElement;
+        var document = JsonElement.Parse(await client.GetStringAsync("/__control/extensions/mcp"));
         Assert.Equal(Path.Combine(_host.DataRoot, "mcp.json"), document.GetProperty("path").GetString());
         Assert.Equal("", document.GetProperty("text").GetString());
         Assert.Empty(await McpItemsAsync());
@@ -199,12 +199,12 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var notJson = await client.PutAsync("/__control/extensions/mcp", new StringContent("{ mcpServers: ")))
         {
             HttpAssert.Status(HttpStatusCode.BadRequest, notJson);
-            Assert.Equal("json", JsonDocument.Parse(await notJson.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+            Assert.Equal("json", JsonElement.Parse(await notJson.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         }
         using (var both = await client.PutAsync("/__control/extensions/mcp", new StringContent("""{ "mcpServers": { "both": { "command": "x", "url": "http://127.0.0.1:9/mcp" } } }""")))
         {
             HttpAssert.Status(HttpStatusCode.BadRequest, both);
-            var refused = JsonDocument.Parse(await both.Content.ReadAsStringAsync()).RootElement;
+            var refused = JsonElement.Parse(await both.Content.ReadAsStringAsync());
             Assert.Equal("refused", refused.GetProperty("reason").GetString());
             Assert.Equal("both", refused.GetProperty("notes")[0].GetProperty("entry").GetString());
         }
@@ -223,7 +223,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var saved = await client.PutAsync("/__control/extensions/mcp", new StringContent(snippet)))
         {
             HttpAssert.Status(HttpStatusCode.OK, saved);
-            var notes = JsonDocument.Parse(await saved.Content.ReadAsStringAsync()).RootElement.GetProperty("notes");
+            var notes = JsonElement.Parse(await saved.Content.ReadAsStringAsync()).GetProperty("notes");
             Assert.Contains(notes.EnumerateArray(), n => n.GetProperty("entry").GetString() == "stub" && n.GetProperty("kind").GetString() == "ignored");
         }
         Assert.Equal(snippet + "\n", File.ReadAllText(Path.Combine(_host.DataRoot, "mcp.json")));
@@ -272,7 +272,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         var problems = new Dictionary<string, string?>();
         for (var tries = 0; problems.Count < 2 && tries < 300; tries++)
         {
-            foreach (var item in JsonDocument.Parse(await client.GetStringAsync("/__control/extensions")).RootElement.GetProperty("items").EnumerateArray())
+            foreach (var item in JsonElement.Parse(await client.GetStringAsync("/__control/extensions")).GetProperty("items").EnumerateArray())
             {
                 if (item.GetProperty("kind").GetString() == "mcp" && item.GetProperty("state").GetString() == "failed")
                     problems[item.GetProperty("name").GetString()!] = item.GetProperty("problem").GetString();
@@ -292,12 +292,12 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var client = _host.ControlClient();
         var file = Path.Combine(_host.DataRoot, "mcp.json");
         Task<HttpResponseMessage> AddAsync(object body) => client.PostAsync("/__control/extensions/mcp", new StringContent(JsonSerializer.Serialize(body)));
-        string? Reason(HttpResponseMessage r) => JsonDocument.Parse(r.Content.ReadAsStringAsync().Result).RootElement.GetProperty("reason").GetString();
+        string? Reason(HttpResponseMessage r) => JsonElement.Parse(r.Content.ReadAsStringAsync().Result).GetProperty("reason").GetString();
 
         // No document yet: one is made with mcpServers; a name in Korean stays readable.
         using (var added = await AddAsync(new { name = "파일", server = new { command = McpStubPath(), args = QuietArgs } }))
             HttpAssert.Status(HttpStatusCode.Created, added);
-        var first = JsonDocument.Parse(File.ReadAllText(file)).RootElement;
+        var first = JsonElement.Parse(File.ReadAllText(file));
         Assert.Equal("--quiet", first.GetProperty("mcpServers").GetProperty("파일").GetProperty("args")[0].GetString());
         Assert.Contains("\"파일\"", File.ReadAllText(file), StringComparison.Ordinal);
 
@@ -306,7 +306,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             HttpAssert.Status(HttpStatusCode.Created, second);
         using (var again = await AddAsync(new { name = "파일", server = new { command = "other" } }))
             HttpAssert.Status(HttpStatusCode.Conflict, again);
-        var both = JsonDocument.Parse(File.ReadAllText(file)).RootElement.GetProperty("mcpServers");
+        var both = JsonElement.Parse(File.ReadAllText(file)).GetProperty("mcpServers");
         Assert.Equal(["remote", "파일"], both.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         Assert.Equal(McpStubPath(), both.GetProperty("파일").GetProperty("command").GetString());
 
@@ -334,7 +334,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             HttpAssert.Status(HttpStatusCode.OK, replaced);
         using (var beside = await AddAsync(new { name = "b", server = new { command = "y" } }))
             HttpAssert.Status(HttpStatusCode.Created, beside);
-        var vsCode = JsonDocument.Parse(File.ReadAllText(file)).RootElement;
+        var vsCode = JsonElement.Parse(File.ReadAllText(file));
         Assert.False(vsCode.TryGetProperty("mcpServers", out _));
         Assert.Equal(["a", "b"], vsCode.GetProperty("servers").EnumerateObject().Select(p => p.Name));
 
@@ -358,7 +358,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             await Task.Delay(500);
         }
         HttpAssert.Status(HttpStatusCode.OK, described!);
-        var info = JsonDocument.Parse(await described!.Content.ReadAsStringAsync()).RootElement;
+        var info = JsonElement.Parse(await described!.Content.ReadAsStringAsync());
         Assert.Equal(("stub", "echo", false, "Says back the text it is given."),
             (info.GetProperty("server").GetString(), info.GetProperty("tool").GetString(), info.GetProperty("remote").GetBoolean(), info.GetProperty("description").GetString()));
 
@@ -369,7 +369,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
 
         using var called = await client.PostAsync("/__control/agent/mcp", new StringContent("""{"name":"mcp__stub__echo","arguments":{"text":"안녕"}}"""));
         HttpAssert.Status(HttpStatusCode.OK, called);
-        var result = JsonDocument.Parse(await called.Content.ReadAsStringAsync()).RootElement;
+        var result = JsonElement.Parse(await called.Content.ReadAsStringAsync());
         Assert.Contains("안녕", result.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.False(result.GetProperty("failed").GetBoolean());
 
@@ -386,14 +386,14 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         File.WriteAllText(Path.Combine(host.DataRoot, "mcp.json"), JsonSerializer.Serialize(new { mcpServers = new { stub = new { command = McpStubPath() } } }));
         using var client = host.ControlClient();
 
-        var items = JsonDocument.Parse(await client.GetStringAsync("/__control/extensions")).RootElement.GetProperty("items");
+        var items = JsonElement.Parse(await client.GetStringAsync("/__control/extensions")).GetProperty("items");
         Assert.DoesNotContain(items.EnumerateArray(), i => i.GetProperty("kind").GetString() == "mcp");
         Assert.Empty(await host.Services.GetRequiredService<AppMcp>().ToolsAsync(CancellationToken.None));
 
         using (var replaced = await client.PutAsync("/__control/extensions/mcp", new StringContent("")))
         {
             HttpAssert.Status(HttpStatusCode.Forbidden, replaced);
-            Assert.Equal("policy", JsonDocument.Parse(await replaced.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+            Assert.Equal("policy", JsonElement.Parse(await replaced.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
         }
         using (var added = await client.PostAsync("/__control/extensions/mcp", new StringContent(JsonSerializer.Serialize(new { name = "x", server = new { command = "x" } }))))
             HttpAssert.Status(HttpStatusCode.Forbidden, added);
@@ -453,7 +453,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         }
 
         using var client = _host.ControlClient();
-        async Task<JsonElement> KeptAsync() => JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/revisions")).RootElement[1];
+        async Task<JsonElement> KeptAsync() => JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/revisions"))[1];
 
         var kept = await KeptAsync();
         Assert.Equal("mergeable", kept.GetProperty("undone").GetString());
@@ -479,7 +479,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var unknown = await client.PostAsync("/__control/apps/0123456789abcdef0123456789abcdef/loss-suspected", null))
             HttpAssert.Status(HttpStatusCode.NotFound, unknown);
 
-        var days = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/usage")).RootElement.GetProperty("days");
+        var days = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/usage")).GetProperty("days");
         Assert.Equal(1, days.EnumerateArray().Sum(d => d.GetProperty("lossSuspected").GetInt32()));
     }
 
@@ -535,9 +535,9 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var archived = await client.PostAsync($"/__control/apps/{id}/archive", null))
         {
             HttpAssert.Status(HttpStatusCode.OK, archived);
-            Assert.Equal(JsonValueKind.String, JsonDocument.Parse(await archived.Content.ReadAsStringAsync()).RootElement.GetProperty("archivedAt").ValueKind);
+            Assert.Equal(JsonValueKind.String, JsonElement.Parse(await archived.Content.ReadAsStringAsync()).GetProperty("archivedAt").ValueKind);
         }
-        var listed = JsonDocument.Parse(await client.GetStringAsync("/__control/apps")).RootElement.EnumerateArray().Single(a => a.GetProperty("id").GetString() == id);
+        var listed = JsonElement.Parse(await client.GetStringAsync("/__control/apps")).EnumerateArray().Single(a => a.GetProperty("id").GetString() == id);
         Assert.Equal(JsonValueKind.String, listed.GetProperty("archivedAt").ValueKind);
         using (var page = await _host.ClientForApp(id).GetAsync("/"))
             HttpAssert.Status(HttpStatusCode.NotFound, page);
@@ -556,7 +556,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var restored = await client.PostAsync($"/__control/apps/{id}/restore", null))
         {
             HttpAssert.Status(HttpStatusCode.OK, restored);
-            Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await restored.Content.ReadAsStringAsync()).RootElement.GetProperty("archivedAt").ValueKind);
+            Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await restored.Content.ReadAsStringAsync()).GetProperty("archivedAt").ValueKind);
         }
         using (var page = await _host.ClientForApp(id).GetAsync("/"))
             HttpAssert.Status(HttpStatusCode.OK, page);
@@ -572,7 +572,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var client = _host.ControlClient();
         (await client.PostAsync($"/__control/apps/{put}/archive", null)).Dispose();
 
-        var apps = JsonDocument.Parse(await client.GetStringAsync("/__control/usage-report")).RootElement.GetProperty("apps").EnumerateArray().ToList();
+        var apps = JsonElement.Parse(await client.GetStringAsync("/__control/usage-report")).GetProperty("apps").EnumerateArray().ToList();
         var archivedOn = apps.Single(a => a.GetProperty("id").GetString() == put).GetProperty("archivedOn");
         Assert.Equal(DateOnly.FromDateTime(DateTime.Now).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), archivedOn.GetString());
         Assert.Equal(JsonValueKind.Null, apps.Single(a => a.GetProperty("id").GetString() == kept).GetProperty("archivedOn").ValueKind);
@@ -585,7 +585,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         content.Headers.Add("X-Bohm-Original-Path", Uri.EscapeDataString("다운로드/재고 관리.html"));
 
         using var response = await _host.ControlClient().PostAsync("/__control/apps", content);
-        var app = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await response.Content.ReadAsStringAsync());
 
         HttpAssert.Status(HttpStatusCode.Created, response);
         var id = app.GetProperty("id").GetString()!;
@@ -624,11 +624,11 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             unreadable = await client.GetStringAsync("/__control/apps/unreadable");
         }
 
-        Assert.Equal([kept], JsonDocument.Parse(listed).RootElement.EnumerateArray().Select(a => a.GetProperty("id").GetString()));
-        var entry = Assert.Single(JsonDocument.Parse(unreadable).RootElement.EnumerateArray().ToList());
+        Assert.Equal([kept], JsonElement.Parse(listed).EnumerateArray().Select(a => a.GetProperty("id").GetString()));
+        var entry = Assert.Single(JsonElement.Parse(unreadable).EnumerateArray().ToList());
         Assert.Equal(held, entry.GetProperty("id").GetString());
         Assert.Equal("cannotOpen", entry.GetProperty("kind").GetString());
-        Assert.Equal(0, JsonDocument.Parse(await client.GetStringAsync("/__control/apps/unreadable")).RootElement.GetArrayLength());
+        Assert.Equal(0, JsonElement.Parse(await client.GetStringAsync("/__control/apps/unreadable")).GetArrayLength());
     }
 
     [Fact]
@@ -667,10 +667,10 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var same = await _host.ControlClient().PostAsync("/__control/apps/matches", new ByteArrayContent(Encoding.UTF8.GetBytes(Page)));
         using var other = await _host.ControlClient().PostAsync("/__control/apps/matches", new ByteArrayContent(Encoding.UTF8.GetBytes("<p>other</p>")));
 
-        var match = JsonDocument.Parse(await same.Content.ReadAsStringAsync()).RootElement[0];
+        var match = JsonElement.Parse(await same.Content.ReadAsStringAsync())[0];
         Assert.Equal(first, match.GetProperty("app").GetProperty("id").GetString());
         Assert.Equal("sameBytes", match.GetProperty("match").GetString());
-        Assert.Equal(0, JsonDocument.Parse(await other.Content.ReadAsStringAsync()).RootElement.GetArrayLength());
+        Assert.Equal(0, JsonElement.Parse(await other.Content.ReadAsStringAsync()).GetArrayLength());
     }
 
     [Fact]
@@ -680,13 +680,13 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var v1 = new ByteArrayContent(Encoding.UTF8.GetBytes(Page));
         v1.Headers.Add("X-Bohm-Original-Path", Uri.EscapeDataString(path));
         using var adopted = await _host.ControlClient().PostAsync("/__control/apps", v1);
-        var first = JsonDocument.Parse(await adopted.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString();
+        var first = JsonElement.Parse(await adopted.Content.ReadAsStringAsync()).GetProperty("id").GetString();
 
         using var v2 = new ByteArrayContent(Encoding.UTF8.GetBytes(Page + "<button>반납</button>"));
         v2.Headers.Add("X-Bohm-Original-Path", Uri.EscapeDataString(path));
         using var response = await _host.ControlClient().PostAsync("/__control/apps/matches", v2);
 
-        var match = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement[0];
+        var match = JsonElement.Parse(await response.Content.ReadAsStringAsync())[0];
         Assert.Equal(first, match.GetProperty("app").GetProperty("id").GetString());
         Assert.Equal("sameOriginalPath", match.GetProperty("match").GetString());
     }
@@ -697,13 +697,13 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var v1 = new ByteArrayContent(Encoding.UTF8.GetBytes(Page));
         v1.Headers.Add("X-Bohm-Original-Path", Uri.EscapeDataString("다운로드/도서대출.html"));
         using var adopted = await _host.ControlClient().PostAsync("/__control/apps", v1);
-        var first = JsonDocument.Parse(await adopted.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString();
+        var first = JsonElement.Parse(await adopted.Content.ReadAsStringAsync()).GetProperty("id").GetString();
 
         using var v2 = new ByteArrayContent(Encoding.UTF8.GetBytes(Page + "<button>반납</button>"));
         v2.Headers.Add("X-Bohm-Original-Path", Uri.EscapeDataString("다운로드/도서대출 (1).html"));
         using var response = await _host.ControlClient().PostAsync("/__control/apps/matches", v2);
 
-        var match = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement[0];
+        var match = JsonElement.Parse(await response.Content.ReadAsStringAsync())[0];
         Assert.Equal(first, match.GetProperty("app").GetProperty("id").GetString());
         Assert.Equal("sameName", match.GetProperty("match").GetString());
     }
@@ -716,7 +716,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         (await _host.PostStorageAsync(id, oldPage, """{"tab":"TAB","ops":[{"seq":1,"op":"set","key":"loan","value":"3"}]}""")).Dispose();
 
         using var revised = await ReviseAsync(id, Page + "<button>반납</button>");
-        var app = JsonDocument.Parse(await revised.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await revised.Content.ReadAsStringAsync());
         using var stale = await _host.PostStorageAsync(id, oldPage, """{"tab":"TAB","ops":[{"seq":2,"op":"set","key":"loan","value":"old code"}]}""");
         var newPage = await _host.LoadAsync(id);
 
@@ -749,17 +749,17 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         HttpAssert.Status(HttpStatusCode.Conflict, resent);
         HttpAssert.Status(HttpStatusCode.Conflict, late);
         HttpAssert.Status(HttpStatusCode.Conflict, again);
-        Assert.True(JsonDocument.Parse(await late.Content.ReadAsStringAsync()).RootElement.GetProperty("retired").GetBoolean());
+        Assert.True(JsonElement.Parse(await late.Content.ReadAsStringAsync()).GetProperty("retired").GetBoolean());
         Assert.Equal(1, await LossSuspectedAsync(id));
 
         // The refused write is kept beside the application as it was made — only the one never applied — and the
         // application's status says so without quoting it.
         var kept = Assert.Single(await File.ReadAllLinesAsync(Path.Combine(_host.DataRoot, "adopted", id, "refused-writes.ndjson")));
-        var line = JsonDocument.Parse(kept).RootElement;
+        var line = JsonElement.Parse(kept);
         Assert.Equal("set", line.GetProperty("op").GetString());
         Assert.Equal("closes", line.GetProperty("key").GetString());
         Assert.Equal("1", line.GetProperty("value").GetString());
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
         Assert.Contains(status.GetProperty("recentErrors").EnumerateArray(), e => e.GetString()!.Contains("refused-writes.ndjson", StringComparison.Ordinal));
     }
 
@@ -787,14 +787,14 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var report = await _host.PostStorageAsync(id, page, """{"tab":"TAB","ops":[],"issued":2,"left":true}""");
 
         HttpAssert.Status(HttpStatusCode.OK, report);
-        var view = JsonDocument.Parse(await client.GetStringAsync($"/__control/apps/{id}/tabs/{page.Tab}")).RootElement;
+        var view = JsonElement.Parse(await client.GetStringAsync($"/__control/apps/{id}/tabs/{page.Tab}"));
         Assert.Equal(1, view.GetProperty("ack").GetInt64());
         Assert.Equal(2, view.GetProperty("issued").GetInt64());
         Assert.True(view.GetProperty("left").GetBoolean());
     }
 
     private async Task<int> LossSuspectedAsync(string id) =>
-        JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement
+        JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage"))
             .GetProperty("days").EnumerateArray().Sum(d => d.GetProperty("lossSuspected").GetInt32());
 
     [Fact]
@@ -808,7 +808,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         (await _host.PostStorageAsync(id, broken, """{"tab":"TAB","ops":[{"seq":1,"op":"remove","key":"loan"}]}""")).Dispose();
 
         using var reverted = await _host.ControlClient().PostAsync($"/__control/apps/{id}/revisions/revert", null);
-        var app = JsonDocument.Parse(await reverted.Content.ReadAsStringAsync()).RootElement;
+        var app = JsonElement.Parse(await reverted.Content.ReadAsStringAsync());
         using var again = await _host.ControlClient().PostAsync($"/__control/apps/{id}/revisions/revert", null);
 
         HttpAssert.Status(HttpStatusCode.OK, reverted);
@@ -852,13 +852,13 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using var unknown = await _host.ControlClient().PostAsync($"/__control/apps/{id}/revisions/99/restore", null);
 
         HttpAssert.Status(HttpStatusCode.Created, restored);
-        Assert.Equal(4, JsonDocument.Parse(await restored.Content.ReadAsStringAsync()).RootElement.GetProperty("revision").GetInt32());
+        Assert.Equal(4, JsonElement.Parse(await restored.Content.ReadAsStringAsync()).GetProperty("revision").GetInt32());
         HttpAssert.Status(HttpStatusCode.Conflict, inUse);
         HttpAssert.Status(HttpStatusCode.NotFound, unknown);
         Assert.Equal(Encoding.UTF8.GetBytes(Page), await _host.Catalog.ReadHtmlAsync(id));
         Assert.Equal("""{"loan":"3","note":"kept"}""", (await _host.LoadAsync(id)).Items); // the data is not wound back
 
-        var history = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/revisions")).RootElement.EnumerateArray().ToList();
+        var history = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/revisions")).EnumerateArray().ToList();
         Assert.Equal([null, "버튼을 파랗게 해 줘", null, null], history.Select(r => r.GetProperty("request").GetString()));
         Assert.Equal([0, 0, 0, 1], history.Select(r => r.GetProperty("restoredFrom").ValueKind == JsonValueKind.Number ? r.GetProperty("restoredFrom").GetInt32() : 0));
         Assert.Equal("도서대출.html", history[2].GetProperty("file").GetString());
@@ -866,7 +866,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
 
         // «Revert» undoes going back: the code before, and the data as it was at that moment — the same data.
         using (var reverted = await _host.ControlClient().PostAsync($"/__control/apps/{id}/revisions/revert", null))
-            Assert.Equal(3, JsonDocument.Parse(await reverted.Content.ReadAsStringAsync()).RootElement.GetProperty("revision").GetInt32());
+            Assert.Equal(3, JsonElement.Parse(await reverted.Content.ReadAsStringAsync()).GetProperty("revision").GetInt32());
         Assert.Equal("""{"loan":"3","note":"kept"}""", (await _host.LoadAsync(id)).Items);
 
         // What the person asked is theirs: a package of the application carries the history, not the words.
@@ -879,7 +879,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             var records = zip.Entries.Where(e => e.FullName.EndsWith("/revision.json", StringComparison.Ordinal)).Select(e => new StreamReader(e.Open()).ReadToEnd()).ToList();
             Assert.Equal(4, records.Count);
             Assert.All(records, r => Assert.DoesNotContain("request", r, StringComparison.Ordinal));
-            Assert.Contains(records, r => JsonDocument.Parse(r).RootElement.TryGetProperty("restoredFrom", out var from) && from.GetInt32() == 1);
+            Assert.Contains(records, r => JsonElement.Parse(r).TryGetProperty("restoredFrom", out var from) && from.GetInt32() == 1);
         }
         finally
         {
@@ -900,7 +900,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         var a = await _host.AdoptAsync(Page);
         var b = await _host.AdoptAsync("<p>b</p>");
 
-        var list = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).RootElement;
+        var list = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/apps"));
 
         Assert.Equal([a, b], list.EnumerateArray().Select(e => e.GetProperty("id").GetString()));
     }
@@ -908,7 +908,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
     [Fact]
     public async Task The_runtime_says_which_edition_of_the_application_contract_it_serves()
     {
-        var facts = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/runtime")).RootElement;
+        var facts = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/runtime"));
 
         Assert.Equal(AppContract.Edition, facts.GetProperty("contract").GetInt32());
     }
@@ -919,7 +919,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         var id = await _host.AdoptAsync(Page);
         using var load = await _host.ClientForApp(id).GetAsync("/");
 
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
 
         Assert.True(status.GetProperty("opened").GetBoolean());
         Assert.False(status.GetProperty("input").GetBoolean());
@@ -937,7 +937,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             </script>
             """);
 
-        var status = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status")).RootElement;
+        var status = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/status"));
 
         Assert.Equal("firestore", status.GetProperty("onlineOnlyStorage").GetString());
     }
@@ -960,7 +960,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             $$"""{"date":"{{Day(1)}}","event":"revised"}""",
         ]);
 
-        var usage = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement;
+        var usage = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage"));
 
         Assert.Equal(Day(0), usage.GetProperty("today").GetString());
         Assert.Equal(Day(30), usage.GetProperty("firstUsed").GetString());
@@ -981,7 +981,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
     {
         var id = await _host.AdoptAsync(Page);
 
-        var usage = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement;
+        var usage = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage"));
 
         Assert.Equal("not-started", usage.GetProperty("retention").GetString());
         Assert.Equal(JsonValueKind.Null, usage.GetProperty("firstUsed").ValueKind);
@@ -1013,7 +1013,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         using (var missing = await Report("""{"tab":"TAB","kind":"keys","missing":1}"""))
             HttpAssert.Status(HttpStatusCode.BadRequest, missing);
 
-        var usage = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage")).RootElement;
+        var usage = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{id}/usage"));
         var keys = Assert.Single(usage.GetProperty("keys").EnumerateArray());
         Assert.Equal(1, keys.GetProperty("revision").GetInt32());
         Assert.Equal(1, keys.GetProperty("missing").GetInt32());
@@ -1031,7 +1031,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
             HttpAssert.Status(HttpStatusCode.OK, write);
 
         var text = await _host.ControlClient().GetStringAsync("/__control/usage-report");
-        var report = JsonDocument.Parse(text).RootElement;
+        var report = JsonElement.Parse(text);
 
         Assert.Equal("bohm.usage-report/0", report.GetProperty("format").GetString());
         Assert.Equal([a.Id, b], report.GetProperty("apps").EnumerateArray().Select(e => e.GetProperty("id").GetString()));
@@ -1063,7 +1063,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
     {
         using var response = await _host.ControlClient().PostAsync("/__control/drain", null);
 
-        Assert.True(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("quiet").GetBoolean());
+        Assert.True(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("quiet").GetBoolean());
     }
 
     [Fact]
@@ -1086,7 +1086,7 @@ public sealed class ControlPlaneTests : IAsyncLifetime
         await File.WriteAllLinesAsync(Path.Combine(_host.DataRoot, "adopted", used, "usage.ndjson"),
             ["""{"date":"2026-09-10","signal":"opened"}""", """{"date":"2026-09-10","signal":"input"}"""]);
 
-        var list = JsonDocument.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).RootElement.EnumerateArray()
+        var list = JsonElement.Parse(await _host.ControlClient().GetStringAsync("/__control/apps")).EnumerateArray()
             .ToDictionary(e => e.GetProperty("id").GetString()!, e => e.GetProperty("lastUsed"));
 
         Assert.Equal("2026-09-10", list[used].GetString());

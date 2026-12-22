@@ -26,7 +26,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"What does this page say?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.Conflict, response);
-        Assert.Equal("localModel", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("needs").GetString());
+        Assert.Equal("localModel", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("needs").GetString());
     }
 
     [Fact]
@@ -38,7 +38,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"Summarize tab 1."}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("requires_action", turn.GetProperty("status").GetString());
         Assert.Equal("local", turn.GetProperty("model").GetString());
         var call = Assert.Single(turn.GetProperty("toolCalls").EnumerateArray());
@@ -64,7 +64,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"Summarize tab 1."}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("requires_action", turn.GetProperty("status").GetString());
         var call = Assert.Single(turn.GetProperty("toolCalls").EnumerateArray());
         Assert.Equal("read_page", call.GetProperty("name").GetString());
@@ -145,7 +145,7 @@ public sealed class WebAgentTests : IDisposable
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("done", turn.GetProperty("status").GetString());
         Assert.Equal("The page says **hello**.", turn.GetProperty("text").GetString());
         Assert.Equal("<p>The page says <strong>hello</strong>.</p>\n", turn.GetProperty("html").GetString()); // shown formatted, as the answer page is
@@ -174,7 +174,7 @@ public sealed class WebAgentTests : IDisposable
             ]}
             """);
 
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("done", turn.GetProperty("status").GetString());
         Assert.Equal("The wiki has no page about parking.", turn.GetProperty("text").GetString());
         var (messages, options) = Assert.Single(_model.Calls);
@@ -233,7 +233,7 @@ public sealed class WebAgentTests : IDisposable
             ]}
             """);
 
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("done", turn.GetProperty("status").GetString());
         Assert.Equal("Let me check one more time.", turn.GetProperty("text").GetString());
     }
@@ -258,7 +258,7 @@ public sealed class WebAgentTests : IDisposable
         }));
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Equal("It is about a long list.", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString());
+        Assert.Equal("It is about a long list.", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("text").GetString());
         Assert.Equal(2, _model.Calls.Count);
         var first = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[0].Messages[3].Contents)).Result!;
         var second = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[1].Messages[3].Contents)).Result!;
@@ -278,7 +278,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"Summarize this page."}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("done", turn.GetProperty("status").GetString());
         Assert.Equal("output-limit", turn.GetProperty("stopped").GetString());
     }
@@ -291,7 +291,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hello?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("stopped").ValueKind);
+        Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("stopped").ValueKind);
     }
 
     [Fact]
@@ -303,7 +303,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hello?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var usage = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("usage");
+        var usage = JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("usage");
         Assert.Equal(30, usage.GetProperty("input").GetInt64());
         Assert.Equal(7, usage.GetProperty("output").GetInt64());
         Assert.Equal(0, usage.GetProperty("cachedInput").GetInt64());
@@ -322,7 +322,7 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, LongPageTurn());
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Equal("It is about a long list.", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString());
+        Assert.Equal("It is about a long list.", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("text").GetString());
         Assert.Equal(3, _model.Calls.Count);
         var second = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[1].Messages[3].Contents)).Result!;
         var third = (string)Assert.IsType<FunctionResultContent>(Assert.Single(_model.Calls[2].Messages[3].Contents)).Result!;
@@ -479,7 +479,7 @@ public sealed class WebAgentTests : IDisposable
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var call = Assert.Single(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("toolCalls").EnumerateArray());
+        var call = Assert.Single(JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("toolCalls").EnumerateArray());
         Assert.Equal("c1-2", call.GetProperty("id").GetString());
     }
 
@@ -525,7 +525,7 @@ public sealed class WebAgentTests : IDisposable
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Equal("Yes.", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("text").GetString());
+        Assert.Equal("Yes.", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("text").GetString());
         var messages = Assert.Single(_model.Calls).Messages;
         Assert.Equal([ChatRole.System, ChatRole.User, ChatRole.Assistant, ChatRole.User], messages.Select(m => m.Role));
         Assert.Equal("Is it friendly?", messages[3].Text);
@@ -561,13 +561,13 @@ public sealed class WebAgentTests : IDisposable
         using var response = await TurnAsync(host, """{"messages":[{"role":"user","text":"Summarize tab 1."}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("organization/org-model", turn.GetProperty("model").GetString());
         Assert.Equal(FakeProvider.Reply, turn.GetProperty("text").GetString());
         Assert.Empty(_model.Calls);
         using var sentBody = JsonDocument.Parse(Assert.Single(server.Asked).Body);
         Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "drag", "go_back", "hover", "list_tabs", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_data", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], sentBody.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()).Order());
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(server.Address.Authority, sent.GetProperty("host").GetString());
     }
 
@@ -585,34 +585,34 @@ public sealed class WebAgentTests : IDisposable
 
         // A key connected and a provider chosen for edits: web questions still stay on this computer.
         using (var first = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hi"}]}"""))
-            Assert.Equal("local", JsonDocument.Parse(await first.Content.ReadAsStringAsync()).RootElement.GetProperty("model").GetString());
+            Assert.Equal("local", JsonElement.Parse(await first.Content.ReadAsStringAsync()).GetProperty("model").GetString());
         Assert.Empty(provider.Received);
 
         using (var chose = await host.ControlClient().PutAsync("/__control/agent/model", Json("""{"provider":"openai","model":"for-pages"}""")))
         {
             HttpAssert.Status(HttpStatusCode.OK, chose);
-            Assert.Equal("openai", JsonDocument.Parse(await chose.Content.ReadAsStringAsync()).RootElement.GetProperty("provider").GetString());
+            Assert.Equal("openai", JsonElement.Parse(await chose.Content.ReadAsStringAsync()).GetProperty("provider").GetString());
         }
 
         using var second = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hi"}]}""");
         HttpAssert.Status(HttpStatusCode.OK, second);
-        var answered = JsonDocument.Parse(await second.Content.ReadAsStringAsync()).RootElement;
+        var answered = JsonElement.Parse(await second.Content.ReadAsStringAsync());
         Assert.Equal("openai/for-pages", answered.GetProperty("model").GetString());
         Assert.Equal(FakeProvider.Reply, answered.GetProperty("text").GetString());
-        Assert.Equal("for-pages", JsonDocument.Parse(Assert.Single(provider.Asked).Body).RootElement.GetProperty("model").GetString());
-        var sent = Assert.Single(JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).RootElement.GetProperty("sent").EnumerateArray());
+        Assert.Equal("for-pages", JsonElement.Parse(Assert.Single(provider.Asked).Body).GetProperty("model").GetString());
+        var sent = Assert.Single(JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/egress")).GetProperty("sent").EnumerateArray());
         Assert.Equal(provider.Address.Authority, sent.GetProperty("host").GetString());
-        Assert.Equal("for-edits", JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/edit/model")).RootElement.GetProperty("model").GetString());
+        Assert.Equal("for-edits", JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/edit/model")).GetProperty("model").GetString());
 
         using (var disconnected = await host.ControlClient().DeleteAsync("/__control/llm/openai/key")) HttpAssert.Status(HttpStatusCode.OK, disconnected);
         using var third = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hi"}]}""");
         HttpAssert.Status(HttpStatusCode.Conflict, third);
-        var missing = JsonDocument.Parse(await third.Content.ReadAsStringAsync()).RootElement;
+        var missing = JsonElement.Parse(await third.Content.ReadAsStringAsync());
         Assert.Equal(("key", "openai"), (missing.GetProperty("needs").GetString(), missing.GetProperty("provider").GetString()));
 
         using (var back = await host.ControlClient().DeleteAsync("/__control/agent/model")) HttpAssert.Status(HttpStatusCode.OK, back);
         using var fourth = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hi"}]}""");
-        Assert.Equal("local", JsonDocument.Parse(await fourth.Content.ReadAsStringAsync()).RootElement.GetProperty("model").GetString());
+        Assert.Equal("local", JsonElement.Parse(await fourth.Content.ReadAsStringAsync()).GetProperty("model").GetString());
     }
 
     [Fact]
@@ -637,7 +637,7 @@ public sealed class WebAgentTests : IDisposable
 
         using var failed = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hi"}]}""");
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, failed);
-        var body = JsonDocument.Parse(await failed.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await failed.Content.ReadAsStringAsync());
         Assert.True(body.TryGetProperty("unreached", out var why), body.GetRawText());
         Assert.Equal("connection-refused", why.GetString());   // the road failed — not the model, not a provider's refusal
         Assert.True(!body.TryGetProperty("provider", out var refused) || refused.ValueKind == JsonValueKind.Null, body.GetRawText());
@@ -658,12 +658,12 @@ public sealed class WebAgentTests : IDisposable
         using var turn = await TurnAsync(host, """{"messages":[{"role":"user","text":"What is on the page?"}]}""");
 
         HttpAssert.Status(HttpStatusCode.OK, turn);
-        var answer = JsonDocument.Parse(await turn.Content.ReadAsStringAsync()).RootElement;
+        var answer = JsonElement.Parse(await turn.Content.ReadAsStringAsync());
         Assert.Equal("anthropic/for-pages", answer.GetProperty("model").GetString());
         Assert.Equal(FakeProvider.Reply, answer.GetProperty("text").GetString());
         var request = Assert.Single(provider.Asked);
         Assert.Equal("/v1/messages", request.PathAndQuery);
-        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "click_at", "drag", "go_back", "hover", "list_tabs", "look", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_data", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], JsonDocument.Parse(request.Body).RootElement.GetProperty("tools").EnumerateArray()
+        Assert.Equal(["act_batch", "add_records_to_app", "answer_dialog", "change_app", "click", "click_at", "drag", "go_back", "hover", "list_tabs", "look", "make_app", "make_page", "navigate", "press_key", "propose_mcp_server", "propose_skill", "put_page_in_app", "read_data", "read_file", "read_page", "run_code", "save_page", "scroll", "snapshot_page", "type", "upload_file", "wait_for_person"], JsonElement.Parse(request.Body).GetProperty("tools").EnumerateArray()
             .Select(t => t.GetProperty("name").GetString()).Order());
     }
 
@@ -693,7 +693,7 @@ public sealed class WebAgentTests : IDisposable
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, turn);
-        var contents = JsonDocument.Parse(Assert.Single(provider.Asked).Body).RootElement.GetProperty("messages").EnumerateArray()
+        var contents = JsonElement.Parse(Assert.Single(provider.Asked).Body).GetProperty("messages").EnumerateArray()
             .Where(m => m.GetProperty("content").ValueKind == JsonValueKind.Array).SelectMany(m => m.GetProperty("content").EnumerateArray()).ToList();
         var uses = contents.Where(c => c.GetProperty("type").GetString() == "tool_use").Select(c => c.GetProperty("id").GetString()).ToList();
         var results = contents.Where(c => c.GetProperty("type").GetString() == "tool_result").Select(c => c.GetProperty("tool_use_id").GetString()).ToList();
@@ -790,7 +790,7 @@ public sealed class WebAgentTests : IDisposable
 
         using var whole = await TurnAsync(host, """{"messages":[{"role":"user","text":"Hi"}]}""");
         HttpAssert.Status(HttpStatusCode.ServiceUnavailable, whole);
-        Assert.Equal("answer-failed", JsonDocument.Parse(await whole.Content.ReadAsStringAsync()).RootElement.GetProperty("model").GetProperty("reason").GetString());
+        Assert.Equal("answer-failed", JsonElement.Parse(await whole.Content.ReadAsStringAsync()).GetProperty("model").GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -811,7 +811,7 @@ public sealed class WebAgentTests : IDisposable
     }
 
     private static async Task<List<JsonElement>> LinesAsync(HttpResponseMessage response) =>
-        (await response.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonDocument.Parse(line).RootElement.Clone()).ToList();
+        (await response.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonElement.Parse(line)).ToList();
 
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
 
@@ -856,7 +856,7 @@ public sealed class WebAgentTests : IDisposable
             """);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        var turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var turn = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal("done", turn.GetProperty("status").GetString());
         Assert.Contains("47", turn.GetProperty("text").GetString(), StringComparison.Ordinal);
         Assert.DoesNotContain("<tool_call>", turn.GetProperty("text").GetString(), StringComparison.Ordinal);
@@ -927,7 +927,7 @@ public sealed class WebAgentTests : IDisposable
             using var request = new HttpRequestMessage(HttpMethod.Post, "/__control/agent/turns") { Content = new StringContent(JsonSerializer.Serialize(new { messages }), Encoding.UTF8, "application/json") };
             using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
             HttpAssert.Status(HttpStatusCode.OK, response);
-            turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.Clone();
+            turn = JsonElement.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             if (turn.GetProperty("status").GetString() == "done")
             {
                 // As the shell does: an answer given without opening any of them is not shown; the same question goes once more
@@ -1034,7 +1034,7 @@ public sealed class WebAgentTests : IDisposable
             using var request = new HttpRequestMessage(HttpMethod.Post, "/__control/agent/turns") { Content = new StringContent(JsonSerializer.Serialize(new { messages }), Encoding.UTF8, "application/json") };
             using var response = await client.SendAsync(request, TestContext.Current.CancellationToken);
             HttpAssert.Status(HttpStatusCode.OK, response);
-            turn = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.Clone();
+            turn = JsonElement.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
             if (turn.GetProperty("status").GetString() == "done") break;
             // A turn that ended another way (the server failed or timed out) says so, instead of a missing key further down.
             if (!turn.TryGetProperty("toolCalls", out var turnCalls)) Assert.Fail($"The turn ended without tool calls: {turn.GetRawText()}");

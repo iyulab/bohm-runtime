@@ -1,6 +1,6 @@
 # The runtime as an organization's server, in one container. Built from a published runtime
 # (see build-image.sh), so the image holds no source and no SDK.
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0
+FROM mcr.microsoft.com/dotnet/runtime-deps:11.0
 COPY publish/ /app/
 COPY entrypoint.sh /app/entrypoint.sh
 # Owned by the account the runtime runs as, so a named volume made from it can be written.

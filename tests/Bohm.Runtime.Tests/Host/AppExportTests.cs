@@ -36,11 +36,11 @@ public sealed class AppExportTests : IAsyncLifetime
         using var response = await ExportAsync(id, target);
 
         HttpAssert.Status(HttpStatusCode.OK, response);
-        Assert.Equal(target, JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("path").GetString());
+        Assert.Equal(target, JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("path").GetString());
         var original = Path.Combine(_host.DataRoot, "adopted", id);
         Assert.Equal(File.ReadAllBytes(Path.Combine(original, "app.html")), File.ReadAllBytes(Path.Combine(target, "app.html")));
-        Assert.Equal(id, JsonDocument.Parse(File.ReadAllBytes(Path.Combine(target, "app.json"))).RootElement.GetProperty("id").GetString());
-        var snapshot = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(target, "storage", "local.json"))).RootElement;
+        Assert.Equal(id, JsonElement.Parse(File.ReadAllBytes(Path.Combine(target, "app.json"))).GetProperty("id").GetString());
+        var snapshot = JsonElement.Parse(File.ReadAllBytes(Path.Combine(target, "storage", "local.json")));
         Assert.Contains("[1,2]", snapshot.GetRawText(), StringComparison.Ordinal);
         Assert.Empty(Directory.EnumerateDirectories(_out, "*.partial-*"));
 
@@ -109,7 +109,7 @@ public sealed class AppExportTests : IAsyncLifetime
             {
                 using var response = await _host.ControlClient().PostAsync($"/__control/{route}", new StringContent(target, Encoding.UTF8));
                 HttpAssert.Status(HttpStatusCode.Conflict, response);
-                Assert.Equal("not-writable", JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+                Assert.Equal("not-writable", JsonElement.Parse(await response.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
             }
         }
         finally
@@ -191,7 +191,7 @@ public sealed class AppExportTests : IAsyncLifetime
         using var imported = await ImportAsync(other, folder);
 
         HttpAssert.Status(HttpStatusCode.Created, imported);
-        Assert.Equal(id, JsonDocument.Parse(await imported.Content.ReadAsStringAsync()).RootElement.GetProperty("id").GetString());
+        Assert.Equal(id, JsonElement.Parse(await imported.Content.ReadAsStringAsync()).GetProperty("id").GetString());
         Assert.Contains("[1,2]", (await other.LoadAsync(id)).Items, StringComparison.Ordinal);
         Assert.Equal(usageBefore, await other.ControlClient().GetStringAsync($"/__control/apps/{id}/usage"));
         Assert.True(File.Exists(Path.Combine(folder, "app.html")), "the exported folder is only read");
@@ -236,7 +236,7 @@ public sealed class AppExportTests : IAsyncLifetime
         using (var removed = await host.ControlClient().DeleteAsync($"/__control/apps/{id}")) HttpAssert.Status(HttpStatusCode.OK, removed);
         using (var back = await ImportAsync(host, folder)) HttpAssert.Status(HttpStatusCode.Created, back);
 
-        var report = JsonDocument.Parse(await host.ControlClient().GetStringAsync("/__control/usage-report")).RootElement;
+        var report = JsonElement.Parse(await host.ControlClient().GetStringAsync("/__control/usage-report"));
         Assert.Single(report.GetProperty("apps").EnumerateArray(), a => a.GetProperty("id").GetString() == id);
     }
 

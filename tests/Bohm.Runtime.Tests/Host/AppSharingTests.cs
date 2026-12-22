@@ -50,7 +50,7 @@ public sealed partial class AppSharingTests
         using var admin = new HttpRequestMessage(HttpMethod.Get, "/__share/v1/admin");
         admin.Headers.Add("Cookie", cookie);
         using var view = await network.SendAsync(admin, Cancel);
-        return JsonDocument.Parse(await view.Content.ReadAsStringAsync(Cancel)).RootElement;
+        return JsonElement.Parse(await view.Content.ReadAsStringAsync(Cancel));
     }
 
     private static async Task ConnectAsync(RunningHost server, RunningHost desktop, string name)

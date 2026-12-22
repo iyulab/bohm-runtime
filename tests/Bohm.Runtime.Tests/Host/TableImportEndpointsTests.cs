@@ -35,7 +35,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
     [Fact]
     public async Task The_stored_lists_of_records_are_what_a_file_can_go_into()
     {
-        var imports = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports")).RootElement;
+        var imports = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports"));
 
         var books = Assert.Single(imports.GetProperty("collections").EnumerateArray());
         Assert.Equal("books", books.GetProperty("collection").GetString());
@@ -51,13 +51,13 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         await Bohm.Runtime.Adoption.AppMeaning.SetCollectionsAsync(Path.Combine(_host.DataRoot, "adopted", _app),
             [new Bohm.Runtime.Adoption.RememberedKind("books", "책", [new("title", "제목"), new("isbn", "ISBN 번호")])], TestContext.Current.CancellationToken);
 
-        var imports = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports")).RootElement;
+        var imports = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports"));
         var books = Assert.Single(imports.GetProperty("collections").EnumerateArray());
         Assert.Equal("책", books.GetProperty("label").GetString());
         Assert.Equal([null, "제목", "ISBN 번호"], books.GetProperty("fields").EnumerateArray().Select(f => f.TryGetProperty("label", out var l) ? l.GetString() : null));
 
         using var preview = await PostAsync("imports/preview", Body("ISBN 번호,제목\n978-9,새 책", identity: "isbn"));
-        var plan = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement;
+        var plan = JsonElement.Parse(await preview.Content.ReadAsStringAsync());
         Assert.Equal(["isbn", "title"], plan.GetProperty("columns").EnumerateArray().Select(c => c.GetProperty("field").GetString()));
     }
 
@@ -65,7 +65,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
     public async Task The_file_kinds_an_application_takes_in_itself_are_told()
     {
         var app = await _host.AdoptAsync("""<!doctype html><title>Ledger</title><input type="file" accept=".csv,.xlsx" hidden><script>localStorage.setItem("tx", "[]");</script>""");
-        var imports = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{app}/imports")).RootElement;
+        var imports = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{app}/imports"));
         Assert.Equal([".csv", ".xlsx"], imports.GetProperty("fileTypes").EnumerateArray().Select(t => t.GetString()));
     }
 
@@ -75,7 +75,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using var preview = await PostAsync("imports/preview", Body("isbn,title,publisher\n978-2,C# 깊이,한빛\n978-3,파이썬,길벗", identity: "isbn"));
 
         HttpAssert.Status(HttpStatusCode.OK, preview);
-        var plan = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement;
+        var plan = JsonElement.Parse(await preview.Content.ReadAsStringAsync());
         Assert.Equal((1, 1), (plan.GetProperty("added").GetInt32(), plan.GetProperty("skipped").GetInt32()));
         Assert.Equal(JsonValueKind.Null, plan.GetProperty("columns")[2].GetProperty("field").ValueKind); // publisher goes nowhere, and says so
         Assert.Equal(3, plan.GetProperty("sample")[0].GetProperty("id").GetInt32());
@@ -88,7 +88,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using (var imported = await PostAsync("imports", Body("isbn,title\n978-3,파이썬\n978-4,코틀린", identity: "isbn")))
         {
             HttpAssert.Status(HttpStatusCode.Created, imported);
-            var record = JsonDocument.Parse(await imported.Content.ReadAsStringAsync()).RootElement;
+            var record = JsonElement.Parse(await imported.Content.ReadAsStringAsync());
             Assert.Equal((1, 2, "books.csv"), (record.GetProperty("number").GetInt32(), record.GetProperty("added").GetInt32(), record.GetProperty("file").GetString()));
         }
 
@@ -107,12 +107,12 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using (var undone = await PostAsync("imports/1/undo", null))
         {
             HttpAssert.Status(HttpStatusCode.OK, undone);
-            Assert.True(JsonDocument.Parse(await undone.Content.ReadAsStringAsync()).RootElement.GetProperty("undone").GetBoolean());
+            Assert.True(JsonElement.Parse(await undone.Content.ReadAsStringAsync()).GetProperty("undone").GetBoolean());
         }
 
         Assert.Equal(Books, await StoredBooksAsync());
         using (var twice = await PostAsync("imports/1/undo", null)) HttpAssert.Status(HttpStatusCode.Conflict, twice);
-        Assert.True(JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports")).RootElement
+        Assert.True(JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports"))
             .GetProperty("imports")[0].GetProperty("undone").GetBoolean());
     }
 
@@ -129,12 +129,12 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         });
         using (var imported = await PostAsync("imports", first)) HttpAssert.Status(HttpStatusCode.Created, imported);
 
-        var books = JsonDocument.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports")).RootElement.GetProperty("collections")[0];
+        var books = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports")).GetProperty("collections")[0];
         Assert.Equal("isbn", books.GetProperty("identity").GetString());
 
         // A file like it, sent with nothing chosen: «서명» goes into title again.
         using var preview = await PostAsync("imports/preview", Body("서명,isbn\n코틀린,978-4", identity: "isbn"));
-        var plan = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement;
+        var plan = JsonElement.Parse(await preview.Content.ReadAsStringAsync());
         Assert.Equal("title", plan.GetProperty("columns")[0].GetProperty("field").GetString());
         Assert.Equal("코틀린", plan.GetProperty("sample")[0].GetProperty("title").GetString());
     }
@@ -161,7 +161,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using var refused = await PostAsync("imports/preview", Body("title\n파이썬", collection, identity));
 
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        Assert.Equal(problem, JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal(problem, JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -170,7 +170,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using var refused = await PostAsync("imports/preview", Body(null, content: "isbn,title\n978-3,파이썬"));
 
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        var problem = JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement;
+        var problem = JsonElement.Parse(await refused.Content.ReadAsStringAsync());
         Assert.Equal("bad-request", problem.GetProperty("reason").GetString());
         Assert.Contains("base64", problem.GetProperty("detail").GetString(), StringComparison.Ordinal);
     }
@@ -184,7 +184,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using var preview = await PostAsync("imports/preview", Body(null, "books", "isbn", content: Convert.ToBase64String(neither)));
 
         HttpAssert.Status(HttpStatusCode.BadRequest, preview);
-        Assert.Equal("not-utf8", JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal("not-utf8", JsonElement.Parse(await preview.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -196,7 +196,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using var preview = await PostAsync("imports/preview", Body(null, "books", null, content: Convert.ToBase64String(cp949), codePage: 949));
 
         HttpAssert.Status(HttpStatusCode.OK, preview);
-        var plan = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement;
+        var plan = JsonElement.Parse(await preview.Content.ReadAsStringAsync());
         Assert.Equal("도서", plan.GetProperty("columns")[0].GetProperty("column").GetString());
         Assert.Equal(949, plan.GetProperty("codePage").GetInt32());
     }
@@ -206,7 +206,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
     {
         using var preview = await PostAsync("imports/preview", Body("title\n파이썬", codePage: 949));
         HttpAssert.Status(HttpStatusCode.OK, preview);
-        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement.GetProperty("codePage").ValueKind);
+        Assert.Equal(JsonValueKind.Null, JsonElement.Parse(await preview.Content.ReadAsStringAsync()).GetProperty("codePage").ValueKind);
     }
 
     [Fact]
@@ -222,14 +222,14 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         using (var preview = await PostAsync("imports/preview", body))
         {
             HttpAssert.Status(HttpStatusCode.OK, preview);
-            var plan = JsonDocument.Parse(await preview.Content.ReadAsStringAsync()).RootElement;
+            var plan = JsonElement.Parse(await preview.Content.ReadAsStringAsync());
             Assert.Equal((1, 1), (plan.GetProperty("added").GetInt32(), plan.GetProperty("skipped").GetInt32()));   // 978-1 is there already
         }
 
         using (var imported = await PostAsync("imports", body))
         {
             HttpAssert.Status(HttpStatusCode.Created, imported);
-            var record = JsonDocument.Parse(await imported.Content.ReadAsStringAsync()).RootElement;
+            var record = JsonElement.Parse(await imported.Content.ReadAsStringAsync());
             Assert.Equal((1, "from a chat"), (record.GetProperty("added").GetInt32(), record.GetProperty("file").GetString()));
         }
 
@@ -246,7 +246,7 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
     {
         using var refused = await PostAsync("imports/preview", body);
         HttpAssert.Status(HttpStatusCode.BadRequest, refused);
-        Assert.Equal(problem, JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("reason").GetString());
+        Assert.Equal(problem, JsonElement.Parse(await refused.Content.ReadAsStringAsync()).GetProperty("reason").GetString());
     }
 
     private static string Body(string? csv, string collection = "books", string? identity = null, string? content = null, int? codePage = null) =>
@@ -261,5 +261,5 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
         _host.ControlClient().PostAsync($"/__control/apps/{_app}/{path}", body is null ? null : new StringContent(body, Encoding.UTF8, "application/json"));
 
     private async Task<string> StoredBooksAsync() =>
-        JsonDocument.Parse((await _host.LoadAsync(_app)).Items).RootElement.GetProperty("books").GetString()!;
+        JsonElement.Parse((await _host.LoadAsync(_app)).Items).GetProperty("books").GetString()!;
 }

@@ -61,13 +61,13 @@ public sealed class CompanyServerTests
         using var client = desktop.ControlClient();
         using var response = await client.PostAsync("/__control/sharing/server",
             new StringContent(JsonSerializer.Serialize(new { connection, name }), Encoding.UTF8, "application/json"), TestContext.Current.CancellationToken);
-        return (response.StatusCode, JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.Clone());
+        return (response.StatusCode, JsonElement.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)));
     }
 
     private static async Task<JsonElement> StatusAsync(RunningHost desktop)
     {
         using var client = desktop.ControlClient();
-        return JsonDocument.Parse(await client.GetStringAsync("/__control/sharing/server", TestContext.Current.CancellationToken)).RootElement.Clone();
+        return JsonElement.Parse(await client.GetStringAsync("/__control/sharing/server", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -205,5 +205,5 @@ public sealed class CompanyServerTests
     }
 
     private static async Task<bool> ServerToldAsync(HttpResponseMessage response) =>
-        JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).RootElement.GetProperty("serverTold").GetBoolean();
+        JsonElement.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken)).GetProperty("serverTold").GetBoolean();
 }
