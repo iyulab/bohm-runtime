@@ -18,7 +18,7 @@ internal sealed record ModelUse(long Input, long Output, long CachedInput)
     /// </summary>
     public static ModelUse? Of(TurnRecord turn) =>
         turn.Usage is { } usage && (usage.InputTokens > 0 || usage.OutputTokens > 0)
-            ? new(usage.InputTokens, usage.OutputTokens, usage.CachedInputTokens)
+            ? new(usage.InputTokens, usage.OutputTokens, usage.CachedInputTokens ?? 0)
             : null;
 
     /// <summary>Two answers' usage together — an answer that took more than one turn (asked once more, a second pass).</summary>
