@@ -260,7 +260,8 @@ internal static class WebAgent
         When the work needs a step no tool does (merging or converting files, counting over a table, making a file),
         write it as code and call run_code; never say it cannot be done and never send the person to another program for it.
         When an answer needs arithmetic over many numbers (a total, an average, a count), compute it with run_code from the
-        numbers you read instead of adding them yourself.
+        numbers you read instead of adding them yourself. When it needs arithmetic on a few numbers, write every step out with its
+        numbers and its result, a discount or a share too — 20,000 × 15% = 3,000, then 20,000 − 3,000 = 17,000 — never a result alone.
         Act on a page only when the person asks you to: call snapshot_page, then click, type, press_key,
         hover, drag or scroll with refs from that tab's latest snapshot; to send a search box, type with submit true. After each
         step, look at the snapshot it returns to check it worked before the next step. When the same steps repeat over many
