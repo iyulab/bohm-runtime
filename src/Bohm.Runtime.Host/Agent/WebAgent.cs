@@ -486,9 +486,12 @@ internal static class WebAgent
             use = Llm.ModelUse.Add(first, use);
         }
         // An answer in another language than the question (asked in Korean, answered in English, or in Korean with a Chinese
-        // word in it) is asked for once more the same way (see OtherLanguageAnswer) — one asking again per turn, so not after
-        // a copied answer.
-        else if (!last && !Calls(produced) && OtherLanguageAnswer.Asking(written.ToString(), conversation) is { } asking)
+        // word in it), one giving figures of a page it did not read again (UnreadAnswer), or one with a sum that does not come
+        // out as written (WrongSum) is asked for once more the same way — one asking again per turn, so not after a copied answer.
+        // Figures come first: a table from nowhere is worse than its words.
+        else if (!last && !Calls(produced) && (UnreadAnswer.Asking(written.ToString(), conversation)
+            ?? OtherLanguageAnswer.Asking(written.ToString(), conversation)
+            ?? WrongSum.Asking(written.ToString())) is { } asking)
         {
             written.Clear();
             if (onRestart is not null) await onRestart(cancellationToken).ConfigureAwait(false);
