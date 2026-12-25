@@ -106,4 +106,46 @@ public sealed class WebAgentCheckedAnswerTests : IDisposable
         Assert.StartsWith("더 내는 돈은 94,200원", turn.Text, StringComparison.Ordinal);
         Assert.Equal(2, _model.Calls.Count);
     }
+
+    private const string Five = "- 청년 창업 공간 (2026-12-12)\n- 판로 개척 (2026-12-19)\n- 혁신 바우처 (2026-12-24)\n- 벤처 육성 (2026-12-30)\n- 효율 진단 (2026-12-31)";
+
+    [Theory]
+    [InlineData("전체 24건 중 마감이 2026년 12월인 공고는 총 6건입니다:\n\n" + Five, "총 6건")]
+    [InlineData("마감이 12월인 공고는 **모두 6건**이며, 각각 다음과 같습니다.\n\n" + Five + "\n\n참고: 21번은 1월 마감입니다.", "모두 6건")]
+    [InlineData("총 4명입니다:\n1. 김하나\n   - 서울\n2. 이두리\n   - 부산\n\n3. 박세찬", "총 4명")]
+    [InlineData("모두 3건입니다:\n\n| 이름 | 마감 |\n|---|---|\n| 가 | 12-01 |\n| 나 | 12-02 |", "모두 3건")]
+    [InlineData("There are 3 notices:\n- One\n- Two", "There are 3 notices")]
+    public void A_count_that_is_not_the_number_listed_under_it_is_found(string answer, string said)
+    {
+        Assert.Equal(said, WrongCount.Find(answer)?.Said);
+        Assert.Contains(said, WrongCount.Asking(answer), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("마감이 12월인 공고는 총 5건입니다:\n" + Five)]
+    [InlineData("총 24건 중 12월 마감은 다음과 같습니다:\n" + Five)]
+    [InlineData("총 24건입니다. 대표적인 것은 다음과 같습니다:\n" + Five)]
+    [InlineData("총 24건입니다:\n" + Five + "\n- 외 19건")]
+    [InlineData("총 24건입니다:\n" + Five + "\n\n나머지는 다음 쪽에 있습니다.")]
+    [InlineData("총 24건입니다:\n- 승인: 14건\n- 반려: 10건")]
+    [InlineData("총 10건입니다:\n\n" + Five + "\n\n부산은 다음과 같습니다:\n\n" + Five)]
+    [InlineData("총 3개월 동안 할 일은 다음과 같습니다:\n- 계획\n- 실행")]
+    [InlineData("신청은 총 6건 들어왔습니다.\n\n" + Five)]
+    [InlineData("총 6건입니다.")]
+    [InlineData(Five)]
+    public void A_count_that_agrees_or_is_not_the_lists_is_left_alone(string answer) => Assert.Null(WrongCount.Find(answer));
+
+    [Fact]
+    public async Task A_count_that_differs_from_its_list_is_asked_for_once_more_and_the_second_answer_stands()
+    {
+        _model.Script.Enqueue(new TextContent("총 6건입니다:\n" + Five));
+        _model.Script.Enqueue(new TextContent("총 5건입니다:\n" + Five));
+
+        var turn = await WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown, Later("12월 마감이 몇 건이야?"), DateTimeOffset.UnixEpoch,
+            null, TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("총 5건", turn.Text, StringComparison.Ordinal);
+        Assert.Equal(WrongCount.Note("총 6건", 5), _model.Calls[1].Messages[^1].Text);
+        Assert.Equal(2, _model.Calls.Count);
+    }
 }
