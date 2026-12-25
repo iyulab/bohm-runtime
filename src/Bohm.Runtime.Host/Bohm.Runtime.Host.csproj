@@ -55,14 +55,14 @@
   <!-- Each application on its own origin: security profile, injection, the storage channel, previews, ports. -->
   <ItemGroup>
     <PackageReference Include="LocalOrigin.AspNetCore" Version="0.8.2" />
-    <PackageReference Include="TauriKit.Sidecar.Loopback.AspNetCore" Version="0.36.0" />
+    <PackageReference Include="TauriKit.Sidecar.Loopback.AspNetCore" Version="0.37.0" />
     <!-- The Windows Credential Manager entries a tauri-kit shell shares (Credentials/WindowsCredentialVault.cs). -->
-    <PackageReference Include="TauriKit.Credentials" Version="0.36.0" />
+    <PackageReference Include="TauriKit.Credentials" Version="0.37.0" />
   </ItemGroup>
 
   <!-- Durable files: settings replaced whole (temp sibling, flushed, one rename) and folders sent to the platform's trash. -->
   <ItemGroup>
-    <PackageReference Include="DesktopHost.Files" Version="0.9.1" />
+    <PackageReference Include="DesktopHost.Files" Version="0.9.2" />
   </ItemGroup>
 
   <!-- Signing in to the Bohm account: OAuth 2.0 for native apps (RFC 8252) against the identity service the cloud names. -->
@@ -75,13 +75,13 @@
     conversion between the OpenAI chat wire shape and Microsoft.Extensions.AI.
   -->
   <ItemGroup>
-    <PackageReference Include="IronHive.Agent" Version="0.102.0" />
-    <PackageReference Include="IronHive.Extensions.AI" Version="0.88.0" />
-    <PackageReference Include="IronHive.Providers.Declarations" Version="0.88.0" />
-    <PackageReference Include="IronHive.Providers.Anthropic" Version="0.88.0" />
-    <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.88.0" />
-    <PackageReference Include="IronHive.Providers.OpenAI" Version="0.88.0" />
-    <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.88.0" />
+    <PackageReference Include="IronHive.Agent" Version="0.103.0" />
+    <PackageReference Include="IronHive.Extensions.AI" Version="0.89.1" />
+    <PackageReference Include="IronHive.Providers.Declarations" Version="0.89.1" />
+    <PackageReference Include="IronHive.Providers.Anthropic" Version="0.89.1" />
+    <PackageReference Include="IronHive.Providers.GoogleAI" Version="0.89.1" />
+    <PackageReference Include="IronHive.Providers.OpenAI" Version="0.89.1" />
+    <PackageReference Include="IronHive.Providers.OpenAI.Compatible" Version="0.89.1" />
     <PackageReference Include="LMSupply.Generator" Version="0.145.0" />
     <PackageReference Include="Markdig" Version="1.5.1" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
@@ -92,8 +92,8 @@
     text on this computer, with no network: native parsers, one per format family, each loaded from runtimes/<rid>/native.
   -->
   <ItemGroup>
-    <PackageReference Include="undoc" Version="0.32.0" />
-    <PackageReference Include="unpdf" Version="0.59.0" />
+    <PackageReference Include="undoc" Version="0.34.0" />
+    <PackageReference Include="unpdf" Version="0.62.0" />
     <PackageReference Include="unhwp" Version="0.26.0" />
   </ItemGroup>
 
