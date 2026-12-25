@@ -452,6 +452,7 @@ internal static class WebAgent
             .Build();
         var written = new System.Text.StringBuilder();
         var cutShort = false;
+        var ranAway = false;
         Llm.ModelUse? use = null;
         var sent = conversation;
         var original = conversation;
@@ -476,9 +477,20 @@ internal static class WebAgent
             }
         }
 
+        // A request ended because the model repeated itself (see Runaway): what came before stands when it is a finished answer, and is
+        // asked for once more when it is not — the last round too, which has nothing else left to end with.
+        if (ranAway && !Runaway.Finished(written.ToString()))
+        {
+            written.Clear();
+            if (onRestart is not null) await onRestart(cancellationToken).ConfigureAwait(false);
+            var first = use;
+            (produced, _) = await StreamAsync([.. sent, .. produced, new ChatMessage(ChatRole.User, Runaway.Note)]).ConfigureAwait(false);
+            use = Llm.ModelUse.Add(first, use);
+            if (ranAway && !string.IsNullOrWhiteSpace(written.ToString()) && !Runaway.Finished(written.ToString())) cutShort = true;
+        }
         // An answer that is the page it read, written back out, is asked for once more (see CopiedAnswer). The text
         // shown so far is taken back first; the second answer stands, whatever it is.
-        if (!last && !Calls(produced) && CopiedAnswer.Copies(written.ToString(), conversation))
+        else if (!last && !Calls(produced) && CopiedAnswer.Copies(written.ToString(), conversation))
         {
             written.Clear();
             if (onRestart is not null) await onRestart(cancellationToken).ConfigureAwait(false);
@@ -528,6 +540,8 @@ internal static class WebAgent
             // The last chunk carries the turn's record: why the model stopped, and what the turn added to the
             // conversation — the question that started it (none for a continuation), then the model's messages.
             IReadOnlyList<ChatMessage> added = [];
+            ranAway = false;
+            var looked = 0;
             steering?.Attach(turn);
             try
             {
@@ -539,6 +553,7 @@ internal static class WebAgent
                         var id = steering?.Applied(steer) ?? TurnSteering.IdOf(steer);
                         var before = written.ToString();
                         written.Clear();
+                        looked = 0;
                         if (id is not null && onSteer is not null) await onSteer(id, before, cancellationToken).ConfigureAwait(false);
                     }
 
@@ -551,6 +566,23 @@ internal static class WebAgent
                     if (chunk.TextDelta is not { Length: > 0 } delta) continue;
                     written.Append(delta);
                     if (onText is not null) await onText(delta, cancellationToken).ConfigureAwait(false);
+                    if (written.Length - looked < Runaway.Step) continue;
+                    looked = written.Length;
+                    if (Runaway.Start(written) is not (>= 0 and var start)) continue;
+                    // Leaving the stream ends the request, and with it the turn's record: the message is what was written before the tail.
+                    ranAway = true;
+                    written.Length = start;
+                    var kept = written.ToString().TrimEnd();
+                    added = [.. asked ? [last] : Array.Empty<ChatMessage>(), .. kept.Length > 0 ? [new ChatMessage(ChatRole.Assistant, kept)] : Array.Empty<ChatMessage>()];
+                    use = null;
+                    // What was shown is taken back and shown again without the tail.
+                    if (Runaway.Finished(kept))
+                    {
+                        if (onRestart is not null) await onRestart(cancellationToken).ConfigureAwait(false);
+                        if (onText is not null) await onText(kept, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    break;
                 }
             }
             finally
