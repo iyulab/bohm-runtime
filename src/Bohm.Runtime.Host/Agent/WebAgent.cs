@@ -202,7 +202,9 @@ internal static class WebAgent
         [.. conversation.Select(m => m.Role == ChatRole.User && m.Contents.OfType<DataContent>().Any() ? new ChatMessage(ChatRole.User, note) : m)];
 
     /// <summary>The words before the picture a tool returned, in the message that carries it.</summary>
-    internal static string PictureLead(string callId) => PageMaterialGuard.Wrap($"The picture look returned (call {callId}): the tab as it looks now.");
+    internal static string PictureLead(string callId, string? tool = "look") => PageMaterialGuard.Wrap(tool is "look"
+        ? $"The picture look returned (call {callId}): the tab as it looks now."
+        : $"The picture {tool ?? "the tool"} returned (call {callId}): the picture file itself, not a tab.");
 
     /// <summary>What the model is told on the caller's last round for a question (<c>last</c> in the request).</summary>
     internal const string LastRoundNote =
@@ -499,11 +501,13 @@ internal static class WebAgent
             use = Llm.ModelUse.Add(first, use);
         }
         // An answer in another language than the question (asked in Korean, answered in English, or in Korean with a Chinese
-        // word in it), one giving figures of a page it did not read again (UnreadAnswer), or one with a sum that does not come
+        // word in it), one giving figures of a page it did not read again (UnreadAnswer), one
+        // whose list goes on past what was read (UnseenItems), or one with a sum that does not come
         // out as written (WrongSum) or a count that is not its list's (WrongCount) is asked for once more the same way — one asking
         // again per turn, so not after a copied answer.
         // Figures come first: a table from nowhere is worse than its words.
         else if (!last && !Calls(produced) && (UnreadAnswer.Asking(written.ToString(), conversation)
+            ?? UnseenItems.Asking(written.ToString(), conversation)
             ?? OtherLanguageAnswer.Asking(written.ToString(), conversation)
             ?? WrongSum.Asking(written.ToString())
             ?? WrongCount.Asking(written.ToString())) is { } asking)
@@ -950,7 +954,8 @@ internal static class WebAgent
         {
             var after = shown.At + 1;
             while (after < conversation.Count && conversation[after].Role == ChatRole.Tool) after++;
-            conversation.Insert(after, new ChatMessage(ChatRole.User, [new TextContent(PictureLead(shown.CallId)), new DataContent(shown.Bytes, shown.Type)]));
+            var tool = conversation.SelectMany(m => m.Contents).OfType<FunctionCallContent>().LastOrDefault(c => c.CallId == shown.CallId)?.Name;
+            conversation.Insert(after, new ChatMessage(ChatRole.User, [new TextContent(PictureLead(shown.CallId, tool)), new DataContent(shown.Bytes, shown.Type)]));
         }
 
         return conversation;

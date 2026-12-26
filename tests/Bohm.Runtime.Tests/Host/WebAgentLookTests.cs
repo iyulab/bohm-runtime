@@ -64,6 +64,22 @@ public sealed class WebAgentLookTests : IDisposable
     }
 
     [Fact]
+    public void A_picture_file_is_not_said_to_be_the_tab()
+    {
+        var conversation = WebAgent.ParseConversation(JsonElement.Parse($$$"""
+            {"messages":[
+              {"role":"user","text":"What is in it?"},
+              {"role":"assistant","toolCalls":[{"id":"f1","name":"read_file","arguments":{"file":"a.png"}}]},
+              {"role":"tool","toolCallId":"f1","text":"Title: a.png\nPicture: the whole picture file.","image":"{{{Shot}}}"}
+            ]}
+            """));
+
+        var lead = conversation[^1].Contents.OfType<TextContent>().Single().Text;
+        Assert.Contains("read_file returned", lead, StringComparison.Ordinal);
+        Assert.DoesNotContain("the tab as it looks now", lead, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_picture_that_is_not_base64_or_not_an_image_is_refused()
     {
         Assert.Throws<FormatException>(() => WebAgent.ParseConversation(JsonElement.Parse("""

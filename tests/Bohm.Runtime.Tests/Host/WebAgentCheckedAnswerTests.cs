@@ -148,4 +148,63 @@ public sealed class WebAgentCheckedAnswerTests : IDisposable
         Assert.Equal(WrongCount.Note("총 6건", 5), _model.Calls[1].Messages[^1].Text);
         Assert.Equal(2, _model.Calls.Count);
     }
+
+    private const string FirstPage = "Title: Reports\nAddress: https://intra.example/reports\nText:\n23 Report 23 (Form) Open\n22 Report 22 (Notice) Open\n21 Report 21 (Form) Open\n20 Report 20 (Notice) Open\nNext";
+
+    private static List<ChatMessage> Reports(string page = FirstPage, string question = "List every report") => WebAgent.ParseConversation(JsonElement.Parse(JsonSerializer.Serialize(new
+    {
+        messages = new object[]
+        {
+            new { role = "user", text = question },
+            new { role = "assistant", toolCalls = new[] { new { id = "r1", name = "read_page", arguments = new { tab = "web-1" } } } },
+            new { role = "tool", toolCallId = "r1", text = page },
+        },
+    })));
+
+    [Theory]
+    [InlineData("- Report 23 (Form)\n- Report 22 (Notice)\n- Report 21 (Form)\n- Report 20 (Notice)\n- Report 19 (Form)\n- Report 18 (Notice)")]
+    [InlineData("1. **Report 23** — Form\n2. **Report 22** — Notice\n3. **Report 19** — Form\n4. **Report 18** — Notice")]
+    [InlineData("| No. | Title | Kind |\n|---|---|---|\n| 23 | Report 23 | Form |\n| 22 | Report 22 | Notice |\n| 19 | Report 19 | Form |\n| 18 | Report 18 | Notice |")]
+    [InlineData("No.\tTitle\n23\tReport 23 — Form\n22\tReport 22 — Notice\n19\tReport 19 — Form\n18\tReport 18 — Notice")]
+    public void Items_carried_on_past_what_was_read_are_found(string answer)
+    {
+        Assert.Equal(["Report 19", "Report 18"], UnseenItems.Find(answer, Reports()).Select(i => i.Split(" (")[0]));
+        Assert.Contains("«Report 19", UnseenItems.Asking(answer, Reports()), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("- Report 23 (Form)\n- Report 22 (Notice)\n- Report 21 (Form)\n- Report 20 (Notice)")]
+    [InlineData("- Report 23\n- Report 22\n- Report 21\n- Report 19")]                                      // one alone is no pattern
+    [InlineData("- Step 1: open\n- Step 2: read\n- Step 3: copy\n- Step 4: send")]                       // the model's own names
+    [InlineData("- 2026-12-01\n- 2026-12-02\n- 1,200원\n- 3,400원\n- 5월\n- 6월")]
+    [InlineData("There are 23 reports. Report 23 and Report 22 were read; Report 19 and Report 18 were not.")]
+    public void Items_that_were_read_or_are_the_models_own_are_left_alone(string answer) => Assert.Empty(UnseenItems.Find(answer, Reports()));
+
+    [Fact]
+    public void Items_the_person_named_the_model_said_before_or_a_picture_may_show_are_left_alone()
+    {
+        const string All = "- Report 23\n- Report 22\n- Report 19\n- Report 18";
+        Assert.Empty(UnseenItems.Find(All, Reports(question: "Are Report 19 and Report 18 there too?")));
+        // Names only the model has said are not a list it read.
+        var own = Reports("Title: Notes\nText:\nnothing here");
+        own.Insert(1, new ChatMessage(ChatRole.Assistant, "Report 23, Report 22"));
+        Assert.Empty(UnseenItems.Find(All, own));
+        var seen = Reports();
+        seen.Add(new ChatMessage(ChatRole.User, [new DataContent(ImageInput.RedSquare, "image/png")]));
+        Assert.Empty(UnseenItems.Find(All, seen));
+    }
+
+    [Fact]
+    public async Task A_list_carried_on_past_what_was_read_is_asked_for_once_more_and_the_second_answer_stands()
+    {
+        _model.Script.Enqueue(new TextContent("- Report 23\n- Report 22\n- Report 19\n- Report 18"));
+        _model.Script.Enqueue(new TextContent("- Report 23\n- Report 22\nThe next page could not be opened."));
+
+        var turn = await WebAgent.RunTurnAsync(_model, "test", onThisComputer: false, ModelLimits.Unknown, Reports(), DateTimeOffset.UnixEpoch,
+            null, TestContext.Current.CancellationToken);
+
+        Assert.EndsWith("could not be opened.", turn.Text, StringComparison.Ordinal);
+        Assert.Equal(2, _model.Calls.Count);
+        Assert.Contains("«Report 19», «Report 18»", _model.Calls[1].Messages[^1].Text, StringComparison.Ordinal);
+    }
 }
