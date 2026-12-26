@@ -92,7 +92,7 @@
     text on this computer, with no network: native parsers, one per format family, each loaded from runtimes/<rid>/native.
   -->
   <ItemGroup>
-    <PackageReference Include="undoc" Version="0.34.0" />
+    <PackageReference Include="undoc" Version="0.37.0" />
     <PackageReference Include="unpdf" Version="0.62.0" />
     <PackageReference Include="unhwp" Version="0.26.0" />
   </ItemGroup>
