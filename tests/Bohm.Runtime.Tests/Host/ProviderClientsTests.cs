@@ -110,7 +110,9 @@ public sealed class ProviderClientsTests : IAsyncLifetime
             async Task AskedWithNothingOfTheMachinesAsync()
             {
                 _provider.Received.Clear();
-                var told = await ProviderModelInfo.AskAnthropicAsync(_provider.Address, key, "m", new Bohm.Runtime.Host.Egress(TimeProvider.System), CancellationToken.None);
+                // What is sent is the point here, not how soon the answer comes: a loaded machine gets all the time it needs.
+                var told = await ProviderModelInfo.AskAnthropicAsync(
+                    _provider.Address, key, "m", new Bohm.Runtime.Host.Egress(TimeProvider.System), CancellationToken.None, within: TimeSpan.FromMinutes(2));
 
                 Assert.Equal(200000, told?.Limits.ContextWindow);
                 var request = Assert.Single(_provider.Received);

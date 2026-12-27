@@ -18,14 +18,14 @@ internal static class ProviderModelInfo
 {
     /// <summary>
     /// What <paramref name="address"/> says of <paramref name="model"/>, or <see langword="null"/> when it says nothing, does not
-    /// know the model, or does not answer in <see cref="AnswerModel.CheckTimeout"/>. The request it was asked for goes on either way.
+    /// know the model, or does not answer in time — <paramref name="within"/>, or <see cref="AnswerModel.CheckTimeout"/>. The request it was asked for goes on either way.
     /// Only <paramref name="key"/> may travel: a provider that takes none is asked without one, as <see cref="ProviderClients.Create"/> does.
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static async Task<ProviderModelFacts?> AskAnthropicAsync(Uri address, string? key, string model, Egress egress, CancellationToken cancellationToken)
+    public static async Task<ProviderModelFacts?> AskAnthropicAsync(Uri address, string? key, string model, Egress egress, CancellationToken cancellationToken, TimeSpan? within = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(AnswerModel.CheckTimeout);
+        timeout.CancelAfter(within ?? AnswerModel.CheckTimeout);
         egress.Sent(address.Authority);
         try
         {
