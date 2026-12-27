@@ -263,6 +263,7 @@ public static class RuntimeHost
         builder.Services.AddSingleton<Extensions.AppMcp>();
         builder.Services.AddSingleton<Extensions.ApprovalBook>();
         builder.Services.AddSingleton<Llm.AgentModel>();
+        builder.Services.AddSingleton<Llm.PersonsModel>();
         builder.Services.AddSingleton<Agent.RunningTurns>();
         builder.Services.AddSingleton<Llm.ImageInput>();
         builder.Services.AddSingleton<Sharing.CompanyServerClient>();

@@ -16,7 +16,8 @@ namespace Bohm.Runtime.Host.Llm;
 /// </summary>
 /// <remarks>
 /// When no key is connected but the organization's model server (<see cref="CompanyModelOptions"/>) or
-/// a model on this computer (<see cref="LocalModelOptions"/>) is — the organization's first — a chat
+/// a model on this computer (<see cref="LocalModelOptions"/>) is — the organization's first, and after both the
+/// model the person chose for their own questions or changes (<see cref="PersonsModel"/>) — a chat
 /// request in the OpenAI, Anthropic or Gemini shape is answered by that model instead
 /// (<see cref="ChatBridges"/>).
 /// Otherwise, when no key is connected or the provider cannot be reached, the application gets an
@@ -99,18 +100,22 @@ internal static class LlmProxy
         var remoteAllowed = context.RequestServices.GetRequiredService<RuntimeHostOptions>().RemoteProvidersAllowed;
         var key = remoteAllowed ? context.RequestServices.GetRequiredService<ICredentialVault>().Read(provider.VaultName) : null;
         var local = context.RequestServices.GetRequiredService<LocalModel>();
+        var persons = context.RequestServices.GetRequiredService<PersonsModel>();
+        var answeredWithoutKey = company.Configured || local.Configured || persons.Configured;
         if (string.IsNullOrEmpty(key) && IsTranscription(provider, request.Method, providerPath)
-            && await TranscribeKeylessAsync(context, app, provider, company, local.Configured).ConfigureAwait(false))
+            && await TranscribeKeylessAsync(context, app, provider, company, answeredWithoutKey).ConfigureAwait(false))
             return;
 
-        if (string.IsNullOrEmpty(key) && (company.Configured || local.Configured))
+        if (string.IsNullOrEmpty(key) && answeredWithoutKey)
         {
             if (ChatBridges.For(provider, request.Method, providerPath) is { } bridge)
             {
                 if (company.Client() is { } organizations)
                     await AnswerByCompanyModelAsync(context, provider, organizations, bridge, providerPath).ConfigureAwait(false);
-                else
+                else if (local.Configured)
                     await AnswerLocallyAsync(context, provider, local, bridge, providerPath).ConfigureAwait(false);
+                else
+                    await AnswerByPersonsModelAsync(context, provider, persons, bridge, providerPath).ConfigureAwait(false);
                 return;
             }
 
@@ -267,7 +272,7 @@ internal static class LlmProxy
     /// learns it, to offer getting the model on this computer.
     /// </summary>
     /// <returns>Whether the request was answered; <see langword="false"/> leaves it to the key check, as with no AI at all.</returns>
-    private static async Task<bool> TranscribeKeylessAsync(HttpContext context, OpenApp? app, LlmProvider provider, AnswerModel company, bool localChat)
+    private static async Task<bool> TranscribeKeylessAsync(HttpContext context, OpenApp? app, LlmProvider provider, AnswerModel company, bool answeredWithoutKey)
     {
         var request = context.Request;
         var speech = context.RequestServices.GetRequiredService<LocalSpeech>();
@@ -285,7 +290,7 @@ internal static class LlmProxy
             return true;
         }
 
-        if (!company.Configured && !localChat) return false;
+        if (!answeredWithoutKey) return false;
         if (speech.Supported) app?.NeedsSpeechModel();
         await WriteErrorAsync(context.Response, provider, HttpStatusCode.ServiceUnavailable, "local_model_unavailable",
             "No model here turns speech into text yet. Keep the recording and try again later.").ConfigureAwait(false);
@@ -422,6 +427,34 @@ internal static class LlmProxy
             // the provider's shape; the server's own message is kept, since it says why.
             await WriteErrorAsync(context.Response, provider, HttpStatusCode.ServiceUnavailable, "company_model_failed",
                 $"The organization's AI model server could not answer this request: {e.Message}").ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// No key is connected for the provider, and the person chose a model of another one for their own questions or changes: the
+    /// request is answered by it, converted from and back to the provider's shape. It is counted as sent to where that model is.
+    /// </summary>
+    private static async Task AnswerByPersonsModelAsync(HttpContext context, LlmProvider provider, PersonsModel persons, IChatBridge bridge, string path)
+    {
+        if (await ParseAsync(context, provider, bridge, path).ConfigureAwait(false) is not { } parsed) return;
+        var name = "The connected AI";
+        try
+        {
+            // Taken away between the check and now — a key disconnected in another window: the application is told what is missing.
+            if (await persons.GetAsync(context.RequestAborted).ConfigureAwait(false) is not { } model)
+            {
+                await WriteErrorAsync(context.Response, provider, HttpStatusCode.Unauthorized, "no_key", "No AI is connected. Connect one in Bohm to use AI in this app.").ConfigureAwait(false);
+                return;
+            }
+
+            name = $"The connected AI ({model.Name})";
+            PersonsModel.Fit(parsed.Options, model);
+            await bridge.AnswerAsync(context, new JsonModeChatClient(model.Client), parsed).ConfigureAwait(false);
+        }
+        catch (Exception e) when (!context.RequestAborted.IsCancellationRequested && !context.Response.HasStarted)
+        {
+            await WriteErrorAsync(context.Response, provider, HttpStatusCode.ServiceUnavailable, "connected_model_failed",
+                $"{name} could not answer this request: {e.Message}").ConfigureAwait(false);
         }
     }
 

@@ -2578,6 +2578,7 @@ internal static partial class ControlPlane
         var answeredBy = connected || LlmProviders.ById(provider.Id) is not { } known || !ChatBridges.AnswersChat(known) ? null
             : services.GetRequiredService<AnswerModel>().Configured ? "company"
             : services.GetRequiredService<LocalModel>().Configured ? "local"
+            : services.GetRequiredService<PersonsModel>().Configured ? "chosen"
             : null;
         return new(provider.Id, provider.Name, provider.BaseUrl.Authority, connected, answeredBy,
             provider.Origin switch { ProviderOrigin.BuiltIn => "built-in", ProviderOrigin.Policy => "policy", _ => "added" },
@@ -2588,7 +2589,7 @@ internal static partial class ControlPlane
 
     /// <param name="Host">The address the provider's requests go to (host, and the port when it is not the scheme's).</param>
     /// <param name="Connected">Whether it can be used now: its key is connected, or it takes none.</param>
-    /// <param name="AnsweredBy">What, with no key connected, answers this provider's chat requests: <c>company</c> (the organization's model server), <c>local</c> (the model on this computer) or <see langword="null"/> (nothing — the application is told to connect a key).</param>
+    /// <param name="AnsweredBy">What, with no key connected, answers this provider's chat requests: <c>company</c> (the organization's model server), <c>local</c> (the model on this computer), <c>chosen</c> (the model the person chose for their questions or changes) or <see langword="null"/> (nothing — the application is told to connect a key).</param>
     /// <param name="Origin"><c>built-in</c>, <c>added</c> (by the person) or <c>policy</c> (listed by whoever administers this computer).</param>
     /// <param name="Api">The format it speaks (<see cref="ProviderApis"/>).</param>
     /// <param name="KeyRequired">Whether it takes a key — one that can be connected (<paramref name="KeyOptional"/>: and is not needed to use it).</param>
