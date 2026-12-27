@@ -19,6 +19,7 @@ internal static class ProviderModelInfo
     /// <summary>
     /// What <paramref name="address"/> says of <paramref name="model"/>, or <see langword="null"/> when it says nothing, does not
     /// know the model, or does not answer in <see cref="AnswerModel.CheckTimeout"/>. The request it was asked for goes on either way.
+    /// Only <paramref name="key"/> may travel: a provider that takes none is asked without one, as <see cref="ProviderClients.Create"/> does.
     /// </summary>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     public static async Task<ProviderModelFacts?> AskAnthropicAsync(Uri address, string? key, string model, Egress egress, CancellationToken cancellationToken)
@@ -28,13 +29,28 @@ internal static class ProviderModelInfo
         egress.Sent(address.Authority);
         try
         {
-            using var finder = new AnthropicModelFinder(new AnthropicConfig { BaseUrl = address.AbsoluteUri, ApiKey = key ?? string.Empty });
+            // Handed no key, the vendor's SDK looks for one on this computer — its environment variables, a profile of the vendor's own
+            // tools — and would send the person's own credential to whoever runs this provider. It is given a word in its place, which
+            // is taken off before the request leaves.
+            using var bare = string.IsNullOrEmpty(key) ? new HttpClient(new WithoutCredential()) { Timeout = Timeout.InfiniteTimeSpan } : null;
+            using var finder = new AnthropicModelFinder(new AnthropicConfig { BaseUrl = address.AbsoluteUri, ApiKey = bare is null ? key! : "none", HttpClient = bare });
             return await finder.FindModelAsync(model, timeout.Token).ConfigureAwait(false) is LanguageModelCard card ? FactsOf(card) : null;
         }
         catch (Exception) when (!cancellationToken.IsCancellationRequested)
         {
             // Not said: the limits stay unknown until a refusal or an answer tells them.
             return null;
+        }
+    }
+
+    /// <summary>Sends a request with no credential, whatever was written on it.</summary>
+    private sealed class WithoutCredential() : DelegatingHandler(new SocketsHttpHandler())
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Headers.Remove("Authorization");
+            request.Headers.Remove("x-api-key");
+            return base.SendAsync(request, cancellationToken);
         }
     }
 

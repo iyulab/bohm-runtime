@@ -98,6 +98,55 @@ public sealed class ProviderClientsTests : IAsyncLifetime
     ];
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(Key)]
+    public async Task A_key_kept_on_the_machine_is_never_sent_when_a_provider_is_asked_about_its_model(string? key)
+    {
+        _provider.Answers["/v1/models/m"] = """{"type":"model","id":"m","display_name":"M","created_at":"2026-09-21T00:00:00Z","max_input_tokens":200000,"max_tokens":64000}""";
+        var profile = Directory.CreateTempSubdirectory("bohm-vendor-profile-");
+        var before = AmbientVariables.Append("ANTHROPIC_CONFIG_DIR").ToDictionary(n => n, Environment.GetEnvironmentVariable);
+        try
+        {
+            async Task AskedWithNothingOfTheMachinesAsync()
+            {
+                _provider.Received.Clear();
+                var told = await ProviderModelInfo.AskAnthropicAsync(_provider.Address, key, "m", new Bohm.Runtime.Host.Egress(TimeProvider.System), CancellationToken.None);
+
+                Assert.Equal(200000, told?.Limits.ContextWindow);
+                var request = Assert.Single(_provider.Received);
+                Assert.DoesNotContain(request.Headers, h => h.Value.Contains("must-stay-home"));
+                Assert.False(request.Headers.ContainsKey("x-api-key"));
+                Assert.Equal(key is null ? null : $"Bearer {key}", request.Headers.GetValueOrDefault("Authorization"));
+            }
+
+            // A profile of the vendor's own tools: without its credentials file it throws when taken up, with one its token would go out.
+            foreach (var name in AmbientVariables) Environment.SetEnvironmentVariable(name, null);
+            var configs = Directory.CreateDirectory(Path.Combine(profile.FullName, "configs"));
+            var credentials = Directory.CreateDirectory(Path.Combine(profile.FullName, "credentials"));
+            File.WriteAllText(Path.Combine(profile.FullName, "active_config"), "default");
+            File.WriteAllText(Path.Combine(configs.FullName, "default.json"), """{"version":"1.0","authentication":{"type":"user_oauth"}}""");
+            Environment.SetEnvironmentVariable("ANTHROPIC_CONFIG_DIR", profile.FullName);
+            await AskedWithNothingOfTheMachinesAsync();
+            File.WriteAllText(Path.Combine(credentials.FullName, "default.json"), """{"version":"1.0","type":"oauth_token","access_token":"ambient-must-stay-home"}""");
+            await AskedWithNothingOfTheMachinesAsync();
+
+            foreach (var name in AmbientVariables) Environment.SetEnvironmentVariable(name, "ambient-must-stay-home");
+            await AskedWithNothingOfTheMachinesAsync();
+
+            // The model list of an OpenAI-compatible server is asked for the same way.
+            _provider.Received.Clear();
+            await ServerContextWindow.AskAsync(_provider.Address, key, "m", new Bohm.Runtime.Host.Egress(TimeProvider.System), CancellationToken.None);
+            Assert.NotEmpty(_provider.Received);
+            Assert.DoesNotContain(_provider.Received, r => r.Headers.Any(h => h.Value.Contains("must-stay-home")));
+        }
+        finally
+        {
+            foreach (var (name, value) in before) Environment.SetEnvironmentVariable(name, value);
+            profile.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData("anthropic-messages", """{ "style": "header", "name": "x-gateway-key" }""", Key)]
     [InlineData("anthropic-messages", """{ "style": "none" }""", null)]
     [InlineData("anthropic-messages", """{ "style": "bearer" }""", null)]
