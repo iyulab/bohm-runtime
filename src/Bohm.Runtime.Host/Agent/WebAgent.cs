@@ -113,6 +113,9 @@ internal static class WebAgent
         AIFunctionFactory.CreateDeclaration("change_app",
             "Suggests a change to the app the person has open in front (an app made in Bohm), as they asked for it in words. The browser makes the suggestion in that app's edit panel, where the person reviews it, can ask for more changes on top of it, and applies it — nothing changes until they apply. Call it once, only when they ask to change that app.",
             JsonElement.Parse("""{"type":"object","properties":{"request":{"type":"string","description":"What to change, in the person's own words and language."}},"required":["request"]}""")),
+        AIFunctionFactory.CreateDeclaration("rename_app",
+            "Gives one of the person's apps (made or kept in Bohm) a new name: the name on its tab and in their list of apps. Its records, versions and address stay, and it can be renamed again, so the browser does it at once without asking. The words inside the app's own pages do not change — a heading there is change_app. Call it only when the person asks for an app to be called something else.",
+            JsonElement.Parse("""{"type":"object","properties":{"new_name":{"type":"string","description":"What the app is to be called from now on, exactly as the person gave it."},"app":{"type":"string","description":"Which app: the name it has now, as the person said it, or \"this\" for the app open in front."}},"required":["app","new_name"]}""")),
         AIFunctionFactory.CreateDeclaration("make_app",
             "Starts making a new app in Bohm from what the person asked for in words — a list, a log, a tracker, a form they fill in and keep. The browser makes it the way its own «Make the app» does: it may ask the person a question first, builds the app, checks that it works and lets the person try it before they save it. Call it once, only when they ask for a new app; it is not for a page, a document or an answer.",
             JsonElement.Parse("""{"type":"object","properties":{"request":{"type":"string","description":"The app they asked for, in the person's own words and language."}},"required":["request"]}""")),
@@ -306,6 +309,9 @@ internal static class WebAgent
         When the person is looking at an app made in Bohm and asks to change it (how it looks, its fields, what it does),
         call change_app once with what they asked, in their words, and answer in one short sentence that the suggestion is
         being made in the app's edit panel.
+        When the person asks to rename one of their apps — "call this app Loans" — call rename_app once for each app: app is the app they named, "this" only when they mean the one in front;
+        change_app cannot rename an app. When they ask for a new name and another change together, call rename_app first,
+        then change_app with the rest.
         When the person asks to add records to one of their apps — entries, rows, items they gave in the chat or that you
         read on a page, such as "put these three dates in my inspection log" — and that app is listed as keeping records,
         call add_records_to_app once with the app, which records and one object per record, and answer in one short

@@ -171,6 +171,24 @@ public sealed partial class AdoptionCatalog
             : app with { ArchivedAt = null }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>The longest name <see cref="RenameAsync"/> takes, in characters.</summary>
+    public const int LongestName = 100;
+
+    /// <summary>
+    /// Gives the application the name the person chose (<see cref="AdoptedApp.Title"/>). Only the record changes: its address, data
+    /// and revisions stay as they are, and later revisions keep the name. Line breaks and runs of spaces become one space.
+    /// Returns <see langword="null"/> for an unknown id.
+    /// </summary>
+    /// <exception cref="ArgumentException">The name is empty or longer than <see cref="LongestName"/>.</exception>
+    public async Task<AdoptedApp?> RenameAsync(string id, string name, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        var title = string.Join(' ', name.Split([' ', .. name.Where(c => char.IsWhiteSpace(c) || char.IsControl(c)).Distinct()], StringSplitOptions.RemoveEmptyEntries));
+        if (title.Length is 0 or > LongestName) throw new ArgumentException($"A name is 1 to {LongestName} characters.", nameof(name));
+        if (await GetAsync(id, cancellationToken).ConfigureAwait(false) is not { } app) return null;
+        return app.Title == title ? app : await WriteAsync(app with { Title = title }, cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task<AdoptedApp> WriteAsync(AdoptedApp changed, CancellationToken cancellationToken)
     {
         await DurableFile.WriteAtomicallyAsync(Path.Combine(AppDirectory(changed.Id), RecordFile), WriteRecord(changed), cancellationToken).ConfigureAwait(false);

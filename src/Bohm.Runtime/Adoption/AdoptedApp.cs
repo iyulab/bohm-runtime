@@ -33,7 +33,7 @@ namespace Bohm.Runtime.Adoption;
 /// made (a result's title), or — from its first new revision on — the name the application had from the
 /// file it was adopted from, so that a revision (an applied change, or a file downloaded again under a
 /// numbered name) does not rename it. <see langword="null"/> for an adopted file never revised, which is
-/// known by that file. Once set, it stays.
+/// known by that file. Once set, it stays until the person renames the application.
 /// </param>
 /// <param name="ForkedFrom">
 /// The application this one was taken in separately from — a package of an application already here,

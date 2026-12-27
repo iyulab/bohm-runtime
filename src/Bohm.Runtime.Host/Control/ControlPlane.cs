@@ -30,6 +30,7 @@ namespace Bohm.Runtime.Host.Control;
 /// <item><term><c>POST /__control/apps/{id}/revisions/from-package</c></term><description>Takes in the code of the package (<c>.bohm</c>) at the full path in the body — the page of the revision in use there, after the checks taking a package in runs — as a new revision of this application, its data here unchanged (as <c>revisions</c> does; the package's data is not used). 400 <c>{ reason }</c> as for taking a package in; 409 when the package holds another application, or its code is the revision already in use.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/archive</c> · <c>/restore</c></term><description>Puts the application away or brings it back. Only a mark on its record changes — code, data, revisions and usage record stay; an archived application is not served. The caller closes its pages first.</description></item>
 /// <item><term><c>POST /__control/results</c></term><description>Makes a page out of an answer the person was given — <c>{ title, text, sources?: [{ name, url? }], lang?, sourcesHeading? }</c> — and adds it as an unsaved result (201, the application). The page is the text as read, escaped, with its sources; no script. 400 when the body is not that shape.</description></item>
+/// <item><term><c>PUT /__control/apps/{id}/name</c></term><description>Gives the application the name in <c>{ name }</c>. Its address, data and revisions stay, and later revisions keep the name. 400 <c>{ reason: invalid-name }</c> for an empty or too long one, 404 for an unknown id.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/keep</c></term><description>Keeps an unsaved result: it becomes one of the person's applications, with its data. 404 for an unknown id.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/left</c></term><description>The person left an unsaved result (closed its tab): its retention counts from now, and serving its page again ends it. Nothing changes for a saved application.</description></item>
 /// <item><term><c>POST /__control/apps/{id}/export</c></term><description>Copies the application's folder, as it is, to the new folder whose full path is the body — the exchange format is the folder itself. The data is checkpointed first; the original is unchanged. 409 when something with that name is already there or its parent is missing.</description></item>
@@ -652,6 +653,31 @@ internal static partial class ControlPlane
 
                 await WriteAsync(response, View(marked, port, await catalog.CanRevertAsync(marked, cancel).ConfigureAwait(false), catalog.OpenUsage(marked.Id).LastUsedOn), cancel).ConfigureAwait(false);
                 break;
+
+            case ("PUT", ["apps", var renamedId, "name"]):
+            {
+                AdoptedApp? renamed;
+                try
+                {
+                    using var body = JsonDocument.Parse(await ReadBodyAsync(request, cancel).ConfigureAwait(false));
+                    renamed = await catalog.RenameAsync(renamedId, body.RootElement.GetProperty("name").GetString() ?? "", cancel).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or ArgumentException)
+                {
+                    await ControlProblems.RefuseAsync(context, StatusCodes.Status400BadRequest, "invalid-name",
+                        $"name: 1 to {AdoptionCatalog.LongestName} characters").ConfigureAwait(false);
+                    break;
+                }
+
+                if (renamed is null)
+                {
+                    response.StatusCode = StatusCodes.Status404NotFound;
+                    break;
+                }
+
+                await WriteAsync(response, View(renamed, port, await catalog.CanRevertAsync(renamed, cancel).ConfigureAwait(false), catalog.OpenUsage(renamed.Id).LastUsedOn), cancel).ConfigureAwait(false);
+                break;
+            }
 
             case ("POST", ["apps", var keptId, "keep"]):
                 var kept = await catalog.KeepAsync(keptId, cancel).ConfigureAwait(false);

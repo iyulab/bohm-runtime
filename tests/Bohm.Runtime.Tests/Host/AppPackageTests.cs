@@ -453,6 +453,27 @@ public sealed class AppPackageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_renamed_app_is_packaged_under_its_new_name()
+    {
+        var id = await _host.AdoptAsync("<!doctype html><title>One</title>");
+        Task<HttpResponseMessage> Rename(string to, string body) => _host.ControlClient().PutAsync($"/__control/apps/{to}/name", new StringContent(body, Encoding.UTF8, "application/json"));
+
+        using (var renamed = await Rename(id, """{"name":"Book loans"}"""))
+        {
+            HttpAssert.Status(HttpStatusCode.OK, renamed);
+            Assert.Equal("Book loans", JsonElement.Parse(await renamed.Content.ReadAsStringAsync()).GetProperty("title").GetString());
+        }
+        using (var empty = await Rename(id, """{"name":" "}""")) HttpAssert.Status(HttpStatusCode.BadRequest, empty);
+        using (var shapeless = await Rename(id, """{"name":3}""")) HttpAssert.Status(HttpStatusCode.BadRequest, shapeless);
+        using (var unknown = await Rename("0123456789abcdef0123456789abcdef", """{"name":"x"}""")) HttpAssert.Status(HttpStatusCode.NotFound, unknown);
+
+        var package = Path.Combine(_out, "renamed.bohm");
+        using (var packed = await PackAsync(id, package, "all")) HttpAssert.Status(HttpStatusCode.OK, packed);
+        using var zip = ZipFile.OpenRead(package);
+        Assert.Equal("Book loans", ReadManifest(zip).GetProperty("name").GetString());
+    }
+
+    [Fact]
     public async Task A_package_made_while_the_app_is_open_holds_its_data_but_not_the_storage_writer_mark()
     {
         var id = await _host.AdoptAsync("<p>open</p>");

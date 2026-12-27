@@ -176,6 +176,29 @@ public sealed class AdoptionCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task A_name_the_person_gives_stays_through_revisions_and_reverts_and_changes_nothing_else()
+    {
+        var catalog = new AdoptionCatalog(_root);
+        var app = await catalog.AdoptAsync(Html, Path.Combine(_root, "loans (1).html"));
+        await using var storage = await catalog.OpenStorageAsync(app.Id);
+        await storage.ApplyAsync([KeyValueOperation.Set("loans", "7")]);
+
+        var renamed = await catalog.RenameAsync(app.Id, "  Book \n loans ");
+        Assert.Equal(app with { Title = "Book loans" }, renamed);
+        Assert.Equal(renamed, await new AdoptionCatalog(_root).GetAsync(app.Id)); // survives a restart
+        Assert.Equal("7", storage.GetItems()["loans"]);
+
+        var revised = await catalog.ReviseAsync(app.Id, "<!doctype html><title>Other</title><p>2</p>"u8.ToArray(), Path.Combine(_root, "loans (2).html"), storage);
+        Assert.Equal("Book loans", revised.Title);
+        Assert.Equal("Books", (await catalog.RenameAsync(app.Id, "Books"))!.Title);
+        Assert.Equal("Books", (await catalog.RevertAsync(app.Id, storage)).Title);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => catalog.RenameAsync(app.Id, " \t "));
+        await Assert.ThrowsAsync<ArgumentException>(() => catalog.RenameAsync(app.Id, new string('a', AdoptionCatalog.LongestName + 1)));
+        Assert.Null(await catalog.RenameAsync("0123456789abcdef0123456789abcdef", "Books"));
+    }
+
+    [Fact]
     public async Task Identifiers_are_valid_dns_labels_and_unique_per_adoption()
     {
         var catalog = new AdoptionCatalog(_root);
