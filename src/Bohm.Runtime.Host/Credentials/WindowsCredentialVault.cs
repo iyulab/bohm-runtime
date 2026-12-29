@@ -18,93 +18,34 @@ internal sealed class WindowsCredentialVault(string service = "Bohm") : ICredent
     private readonly TauriKit.Credentials.Credentials _entries = new(service, BuildKind.Release);
 
     /// <inheritdoc />
-    public string? Read(string name)
-    {
-        if (_entries.Get(name) is { } secret) return secret;
-        // TODO(remove after 2027-01-01): versions up to 0.13.9 kept a secret as «<service>/<name>». Copied the first time it
-        // is read, so a person's keys survive the update; the old entry stays, so an earlier version still finds the key —
-        // writing or removing the key removes it. Removing this reader early loses keys of anyone who skips the copy.
-        if (Legacy.Read($"{service}/{name}") is not { } old) return null;
-        _entries.Set(name, old);
-        return old;
-    }
+    public string? Read(string name) => _entries.Get(name);
 
     /// <inheritdoc />
     public void Write(string name, string secret)
     {
         ArgumentNullException.ThrowIfNull(secret);
         _entries.Set(name, secret);
-        Legacy.Delete($"{service}/{name}");
+        DeleteOldEntry(name);
     }
 
     /// <inheritdoc />
     public void Delete(string name)
     {
         _entries.Delete(name);
-        Legacy.Delete($"{service}/{name}");
+        DeleteOldEntry(name);
     }
 
-    /// <summary>The entries earlier versions wrote — read and removed, never written.</summary>
-    internal static class Legacy
+    // TODO(remove after 2027-06-30): versions up to 0.13.9 kept a secret as «<service>/<name>», and later ones copied it and
+    // left the old entry. It is no longer read, but changing or removing a key removes it, so no copy of the key stays behind.
+    private void DeleteOldEntry(string name)
     {
-        private const int GenericCredential = 1;
-        private const int NotFound = 1168;
-
-        public static string? Read(string target)
-        {
-            if (!CredRead(target, GenericCredential, 0, out var handle))
-            {
-                var error = Marshal.GetLastWin32Error();
-                if (error == NotFound) return null;
-                throw new Win32Exception(error);
-            }
-
-            try
-            {
-                var credential = Marshal.PtrToStructure<Credential>(handle);
-                return credential.CredentialBlobSize == 0
-                    ? ""
-                    : Marshal.PtrToStringUni(credential.CredentialBlob, (int)credential.CredentialBlobSize / 2);
-            }
-            finally
-            {
-                CredFree(handle);
-            }
-        }
-
-        public static void Delete(string target)
-        {
-            if (CredDelete(target, GenericCredential, 0)) return;
-            var error = Marshal.GetLastWin32Error();
-            if (error != NotFound) throw new Win32Exception(error);
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Credential
-        {
-            public uint Flags;
-            public uint Type;
-            public IntPtr TargetName;
-            public IntPtr Comment;
-            public long LastWritten;
-            public uint CredentialBlobSize;
-            public IntPtr CredentialBlob;
-            public uint Persist;
-            public uint AttributeCount;
-            public IntPtr Attributes;
-            public IntPtr TargetAlias;
-            public IntPtr UserName;
-        }
-
-        [DllImport("advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, CharSet = CharSet.Unicode)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
-
-        [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", SetLastError = true, CharSet = CharSet.Unicode)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CredDelete(string target, int type, int flags);
-
-        [DllImport("advapi32.dll", EntryPoint = "CredFree")]
-        private static extern void CredFree(IntPtr buffer);
+        const int GenericCredential = 1, NotFound = 1168;
+        if (CredDelete($"{service}/{name}", GenericCredential, 0)) return;
+        var error = Marshal.GetLastWin32Error();
+        if (error != NotFound) throw new Win32Exception(error);
     }
+
+    [DllImport("advapi32.dll", EntryPoint = "CredDeleteW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredDelete(string target, int type, int flags);
 }

@@ -70,7 +70,7 @@ public sealed class WindowsCredentialVaultTests
     }
 
     [Fact]
-    public void A_key_kept_by_an_earlier_version_is_copied_to_the_shared_entry_and_kept_until_the_key_is_changed_or_removed()
+    public void An_entry_an_earlier_version_left_is_not_read_and_goes_when_the_key_is_changed_or_removed()
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -80,32 +80,31 @@ public sealed class WindowsCredentialVaultTests
 
         var service = "BohmTest-" + Guid.NewGuid().ToString("n");
         var vault = new WindowsCredentialVault(service);
-        var shared = new TauriKit.Credentials.Credentials(service, TauriKit.Credentials.BuildKind.Release);
         WriteOldEntry($"{service}/llm/anthropic", "sk-ant-예전");
+        WriteOldEntry($"{service}/llm/openai", "sk-stale");
         try
         {
-            Assert.Null(shared.Get("llm/anthropic"));
-            Assert.Equal("sk-ant-예전", vault.Read("llm/anthropic"));
-            Assert.Equal("sk-ant-예전", shared.Get("llm/anthropic")); // the entry a tauri-kit shell reads too
-            // The old entry stays — an earlier version of the app, run again, still finds the key.
-            Assert.Equal("sk-ant-예전", WindowsCredentialVault.Legacy.Read($"{service}/llm/anthropic"));
-            Assert.Equal("sk-ant-예전", vault.Read("llm/anthropic"));
+            Assert.Null(vault.Read("llm/anthropic"));
 
-            // Changing the key removes the old entry, so an earlier version never reads a key the person replaced.
             vault.Write("llm/anthropic", "sk-ant-새");
-            Assert.Null(WindowsCredentialVault.Legacy.Read($"{service}/llm/anthropic"));
             Assert.Equal("sk-ant-새", vault.Read("llm/anthropic"));
+            Assert.False(OldEntryExists($"{service}/llm/anthropic"));
 
-            // Deleting removes an old entry too, so a key the person removed never comes back from it.
-            WriteOldEntry($"{service}/llm/openai", "sk-stale");
             vault.Delete("llm/openai");
-            Assert.Null(vault.Read("llm/openai"));
+            Assert.False(OldEntryExists($"{service}/llm/openai"));
         }
         finally
         {
             vault.Delete("llm/anthropic");
             vault.Delete("llm/openai");
         }
+    }
+
+    private static bool OldEntryExists(string target)
+    {
+        if (!CredRead(target, 1, 0, out var handle)) return false;
+        CredFree(handle);
+        return true;
     }
 
     private static void WriteOldEntry(string target, string secret)
@@ -146,4 +145,11 @@ public sealed class WindowsCredentialVaultTests
     [DllImport("advapi32.dll", EntryPoint = "CredWriteW", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CredWrite(ref OldCredential credential, int flags);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredFree")]
+    private static extern void CredFree(IntPtr buffer);
 }
