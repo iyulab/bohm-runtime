@@ -6,9 +6,10 @@ namespace Bohm.Runtime.Host.Adoption;
 
 /// <summary>
 /// An application's sources over HTTP. The application reads, on its own origin:
-/// <c>GET /__bohm/sources/&lt;name&gt;</c> — the latest reading, <c>{ readAt, source, rows }</c>, each row an
-/// object with one string per column name (<c>readAt</c> and <c>source</c> are <c>null</c> and <c>rows</c> empty
-/// until the source is first read) — and <c>GET /__bohm/sources/&lt;name&gt;/readings</c>, every reading, oldest first.
+/// <c>GET /__bohm/sources/&lt;name&gt;</c> — the latest reading, <c>{ readAt, checkedAt, source, rows }</c>, each row an
+/// object with one string per column name (<c>readAt</c>, <c>checkedAt</c> and <c>source</c> are <c>null</c> and <c>rows</c>
+/// empty until the source is first read; <c>checkedAt</c> is when the page was last looked at, which is later than
+/// <c>readAt</c> while the schedule keeps finding the same rows) — and <c>GET /__bohm/sources/&lt;name&gt;/readings</c>, every reading, oldest first.
 /// The shell declares sources and hands over what it read through the control API (see <see cref="Control.ControlPlane"/>).
 /// </summary>
 /// <remarks>
@@ -30,11 +31,11 @@ internal static class SourcesServing
             return;
         }
 
-        await ServeAsync(context, app.Sources.ReadingsAsync).ConfigureAwait(false);
+        await ServeAsync(context, app.Sources.ReadingsAsync, app.Sources.CheckedAtAsync).ConfigureAwait(false);
     }
 
     /// <summary>Serves a read to a preview of the application: its sources as they are, the same way.</summary>
-    public static Task ServeToPreviewAsync(HttpContext context, OpenApp app) => ServeAsync(context, app.Sources.ReadingsAsync);
+    public static Task ServeToPreviewAsync(HttpContext context, OpenApp app) => ServeAsync(context, app.Sources.ReadingsAsync, app.Sources.CheckedAtAsync);
 
     /// <summary>
     /// Serves a read to a preview of a proposed new application: each source's rows as just read — and a source declared but
@@ -44,7 +45,8 @@ internal static class SourcesServing
         ServeAsync(context, (name, _) => Task.FromResult<IReadOnlyList<SourceReading>?>(
             readings.TryGetValue(name, out var reading) ? [reading] : unread?.Contains(name) == true ? [] : null));
 
-    private static async Task ServeAsync(HttpContext context, Func<string, CancellationToken, Task<IReadOnlyList<SourceReading>?>> readingsOf)
+    private static async Task ServeAsync(HttpContext context, Func<string, CancellationToken, Task<IReadOnlyList<SourceReading>?>> readingsOf,
+        Func<string, CancellationToken, Task<DateTimeOffset?>>? checkedAtOf = null)
     {
         var request = context.Request;
         var response = context.Response;
@@ -71,7 +73,14 @@ internal static class SourcesServing
         if (all)
             await response.WriteAsJsonAsync(readings.Select(ViewOf).ToList(), SourcesHttpJson.Default.ListReadingView, cancellationToken: context.RequestAborted).ConfigureAwait(false);
         else
-            await response.WriteAsJsonAsync(readings is [.., var last] ? ViewOf(last) : new ReadingView(null, null, []), SourcesHttpJson.Default.ReadingView, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+            await response.WriteAsJsonAsync(await LatestAsync().ConfigureAwait(false), SourcesHttpJson.Default.LatestReadingView, cancellationToken: context.RequestAborted).ConfigureAwait(false);
+
+        async Task<LatestReadingView> LatestAsync()
+        {
+            if (readings is not [.., var last]) return new(null, null, null, []);
+            var checkedAt = checkedAtOf is null ? null : await checkedAtOf(name, context.RequestAborted).ConfigureAwait(false);
+            return new(last.ReadAt, checkedAt > last.ReadAt ? checkedAt : last.ReadAt, last.Source, last.Rows);
+        }
     }
 
     private static ReadingView ViewOf(SourceReading reading) => new(reading.ReadAt, reading.Source, reading.Rows);
@@ -245,6 +254,9 @@ internal static class SourcesServing
     /// <summary>A reading as the application receives it.</summary>
     internal sealed record ReadingView(DateTimeOffset? ReadAt, string? Source, IReadOnlyList<IReadOnlyDictionary<string, string>> Rows);
 
+    /// <summary>The latest reading as the application receives it, with when the page was last looked at — whether its rows had changed or not.</summary>
+    internal sealed record LatestReadingView(DateTimeOffset? ReadAt, DateTimeOffset? CheckedAt, string? Source, IReadOnlyList<IReadOnlyDictionary<string, string>> Rows);
+
     /// <summary>Declares a source: its rule, and whether the person has just allowed its site to be read.</summary>
     internal sealed record DeclareRequest(SourceRule? Rule, bool Granted);
 
@@ -280,6 +292,7 @@ internal static class SourcesServing
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(SourcesServing.ReadingView))]
 [JsonSerializable(typeof(List<SourcesServing.ReadingView>))]
+[JsonSerializable(typeof(SourcesServing.LatestReadingView))]
 [JsonSerializable(typeof(SourcesServing.DeclareRequest))]
 [JsonSerializable(typeof(SourcesServing.ReadingRequest))]
 [JsonSerializable(typeof(AppSource))]

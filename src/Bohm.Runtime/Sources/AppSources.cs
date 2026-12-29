@@ -380,7 +380,7 @@ public sealed partial class AppSources : IDisposable
             var now = _clock.GetUtcNow();
             var scheduled = grant with { Every = every, AiRead = every is not null && declared.Rule.ReadByModel && aiRead, AtMinute = every is null ? null : atMinute };
             var watch = every is not null
-                ? new SourceWatch(declared.LastReadAt is { } last && NextAfter(name, last, scheduled) is var next && next > now ? next : now, RowsHash: declared.Watch?.RowsHash)
+                ? new SourceWatch(declared.LastReadAt is { } last && NextAfter(name, last, scheduled) is var next && next > now ? next : now, declared.Watch?.CheckedAt, RowsHash: declared.Watch?.RowsHash)
                 : null;
             sources[at] = declared with { Grant = scheduled, Watch = watch };
             await WriteRulesAsync(sources, cancellationToken).ConfigureAwait(false);
@@ -495,6 +495,13 @@ public sealed partial class AppSources : IDisposable
         if (!columns.SequenceEqual(rule.Columns, StringComparer.Ordinal) || rows.Any(r => r.Count != columns.Count)) return RecordOutcome.ShapeMismatch;
         return RecordOutcome.Recorded;
     }
+
+    /// <summary>
+    /// When source <paramref name="name"/> was last looked at without a problem on its schedule, whether its rows had changed or not —
+    /// or <see langword="null"/> when it has no schedule or has not been read on it.
+    /// </summary>
+    public async Task<DateTimeOffset?> CheckedAtAsync(string name, CancellationToken cancellationToken = default) =>
+        (await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(s => s.Name == name)?.Watch?.CheckedAt;
 
     /// <summary>The readings of source <paramref name="name"/>, oldest first, or <see langword="null"/> when there is no such source.</summary>
     public async Task<IReadOnlyList<SourceReading>?> ReadingsAsync(string name, CancellationToken cancellationToken = default)

@@ -101,6 +101,34 @@ public sealed class AppSourcesServingTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_page_looked_at_again_with_the_same_rows_tells_the_application_when_it_was_looked_at()
+    {
+        var id = await AppWithSourceAsync();
+        using (var scheduled = await _host.ControlClient().PutAsync($"/__control/apps/{id}/sources/prices/schedule", Json("""{"everyMinutes":60}""")))
+            HttpAssert.Status(HttpStatusCode.OK, scheduled);
+        var onSchedule = Reading.Replace("\"rows\"", "\"scheduled\":true,\"rows\"", StringComparison.Ordinal);
+        (await RecordAsync(id, onSchedule)).Dispose();
+        var page = await _host.LoadAsync(id);
+        async Task<(DateTimeOffset ReadAt, DateTimeOffset CheckedAt)> LatestAsync()
+        {
+            using var response = await AppGetAsync(id, "/__bohm/sources/prices", page.Cookie);
+            var latest = JsonElement.Parse(await response.Content.ReadAsStringAsync());
+            return (latest.GetProperty("readAt").GetDateTimeOffset(), latest.GetProperty("checkedAt").GetDateTimeOffset());
+        }
+
+        var first = await LatestAsync();
+        Assert.Equal(first.ReadAt, first.CheckedAt);
+        await Task.Delay(20, TestContext.Current.CancellationToken);
+        (await RecordAsync(id, onSchedule)).Dispose();
+        var same = await LatestAsync();
+
+        Assert.Equal(first.ReadAt, same.ReadAt);
+        Assert.True(same.CheckedAt > first.CheckedAt);
+        using var all = await AppGetAsync(id, "/__bohm/sources/prices/readings", page.Cookie);
+        Assert.Single(JsonElement.Parse(await all.Content.ReadAsStringAsync()).EnumerateArray());
+    }
+
+    [Fact]
     public async Task A_source_not_read_yet_answers_with_no_rows()
     {
         var id = await AppWithSourceAsync();
@@ -111,6 +139,7 @@ public sealed class AppSourcesServingTests : IAsyncLifetime
         HttpAssert.Status(HttpStatusCode.OK, response);
         var latest = JsonElement.Parse(await response.Content.ReadAsStringAsync());
         Assert.Equal(JsonValueKind.Null, latest.GetProperty("readAt").ValueKind);
+        Assert.Equal(JsonValueKind.Null, latest.GetProperty("checkedAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, latest.GetProperty("source").ValueKind);
         Assert.Empty(latest.GetProperty("rows").EnumerateArray());
     }

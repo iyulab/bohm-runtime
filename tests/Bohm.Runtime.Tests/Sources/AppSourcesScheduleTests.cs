@@ -111,6 +111,20 @@ public sealed class AppSourcesScheduleTests : IDisposable
     }
 
     [Fact]
+    public async Task Changing_how_often_a_source_is_read_keeps_when_it_was_last_looked_at()
+    {
+        var sources = await GrantedAsync();
+        await sources.ScheduleAsync("prices", Five, Cancel);
+        await sources.RecordScheduledAsync("prices", Prices.Site, Prices.Columns, Rows(["Pen", "1.20"]), Cancel);
+        _clock.Advance(Five);
+        await sources.RecordScheduledAsync("prices", Prices.Site, Prices.Columns, Rows(["Pen", "1.20"]), Cancel);
+
+        await sources.ScheduleAsync("prices", Five * 2, Cancel);
+
+        Assert.Equal(Start + Five, await sources.CheckedAtAsync("prices", Cancel));
+    }
+
+    [Fact]
     public async Task A_reading_the_person_asked_for_is_kept_even_when_the_rows_are_the_same()
     {
         var sources = await GrantedAsync();
