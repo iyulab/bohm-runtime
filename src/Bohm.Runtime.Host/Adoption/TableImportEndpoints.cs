@@ -34,7 +34,7 @@ internal static class TableImportEndpoints
             .Select(c => memory.TryGetValue(c.Declaration.Collection, out var settled) ? c with { Declaration = settled.Recall(c.Declaration) } : c)
             .Select(c => PersonNames.For(kinds, c.Declaration.Collection) is var kind
                 ? new CollectionView(c.Declaration.Collection, c.Records,
-                    [.. c.Declaration.Fields.Select(f => new FieldView(f.Name, f.Kind, kind?.Fields.FirstOrDefault(n => n.Key == f.Name).Value))], c.Declaration.Identity, kind?.Label)
+                    [.. c.Declaration.Fillable().Select(f => new FieldView(f.Name, f.Kind, kind?.Fields.FirstOrDefault(n => n.Key == f.Name).Value))], c.Declaration.Identity, kind?.Label)
                 : throw new UnreachableException())
             .ToList();
         var imports = await catalog.TableImportsAsync(appId, cancel).ConfigureAwait(false);
@@ -108,9 +108,9 @@ internal static class TableImportEndpoints
 
             var found = TableImport.Collections(items).FirstOrDefault(c => c.Declaration.Collection == collection);
             problem = found is null ? "unknown-collection"
-                : identity is not null && !found.Declaration.Fields.Any(f => f.Name == identity) ? "unknown-identity"
+                : identity is not null && !found.Declaration.Fillable().Any(f => f.Name == identity) ? "unknown-identity"
                 : sameRecord is not (SameRecord.Skip or SameRecord.Replace) ? "unknown-same-record"
-                : columns?.Values.Any(f => f is not null && !found.Declaration.Fields.Any(d => d.Name == f)) == true ? "unknown-field"
+                : columns?.Values.Any(f => f is not null && !found.Declaration.Fillable().Any(d => d.Name == f)) == true ? "unknown-field"
                 : null;
             // What earlier imports settled (headers put into fields of another name) matches columns by name again.
             var named = found is null ? null : PersonNames.Recall(found.Declaration, await context.RequestServices.GetRequiredService<AdoptionCatalog>().GetCollectionsAsync(appId, cancel).ConfigureAwait(false));

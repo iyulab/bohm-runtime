@@ -262,4 +262,19 @@ public sealed class TableImportEndpointsTests : IAsyncLifetime
 
     private async Task<string> StoredBooksAsync() =>
         JsonElement.Parse((await _host.LoadAsync(_app)).Items).GetProperty("books").GetString()!;
+
+    [Fact]
+    public async Task A_field_holding_a_list_is_not_offered_and_cannot_be_chosen()
+    {
+        const string jobs = """[{"title":"Welder","steps":[{"done":true}]}]""";
+        using (var stored = await _host.PostStorageAsync(_app, _page, $$"""{"tab":"TAB","ops":[{"seq":3,"op":"set","key":"books","value":{{JsonSerializer.Serialize(jobs)}}}]}"""))
+            HttpAssert.Status(HttpStatusCode.OK, stored);
+
+        var imports = JsonElement.Parse(await _host.ControlClient().GetStringAsync($"/__control/apps/{_app}/imports"));
+        var fields = Assert.Single(imports.GetProperty("collections").EnumerateArray()).GetProperty("fields");
+        Assert.Equal(["title"], fields.EnumerateArray().Select(f => f.GetProperty("name").GetString()));
+
+        using var chosen = await PostAsync("imports/preview", Body("title,steps\nFitter,call", identity: "steps"));
+        HttpAssert.Status(HttpStatusCode.BadRequest, chosen);
+    }
 }

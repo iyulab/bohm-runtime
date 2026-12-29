@@ -151,4 +151,30 @@ public sealed class TableImportTests
 
         Assert.Equal(stored, result[0]!["on"]!.GetValue<string>());
     }
+
+    [Fact]
+    public void A_field_holding_a_list_takes_no_column_and_a_new_record_gets_an_empty_one_like_the_others()
+    {
+        const string stored = """[{"title":"Welder","steps":[{"done":true}],"at":{"city":"Busan"},"links":["a"]},{"title":"Fitter","steps":[],"at":{},"links":null}]""";
+        var declaration = Assert.Single(TableImport.Collections([new("jobs", stored)])).Declaration with { Identity = "title" };
+        Assert.Equal(["title"], declaration.Fillable().Select(f => f.Name));
+        var file = File("title,steps,at,links\nPainter,interview,Seoul,b\nWelder,call,Jeju,c");
+        var chosen = new Dictionary<string, string?> { ["steps"] = "steps" };   // not even when it is asked for
+
+        var plan = TableImport.Plan(declaration, file, stored, SameRecord.Replace, chosen);
+        Assert.Equal(["title", null, null, null], plan.Columns.Select(c => c.Field));
+        Assert.Empty(plan.Unfilled);
+
+        // Every record has a list of steps and an object for the place, but not all have links — so a new one goes without.
+        var result = JsonNode.Parse(TableImport.Apply(declaration, file, stored, SameRecord.Replace, chosen))!.AsArray();
+        Assert.Equal("""{"title":"Painter","steps":[],"at":{}}""", result[2]!.ToJsonString());
+        Assert.Equal("""{"title":"Welder","steps":[{"done":true}],"at":{"city":"Busan"},"links":["a"]}""", result[0]!.ToJsonString());   // written over, its lists kept
+    }
+
+    [Theory]
+    [InlineData("""[{"t":"a","n":"one"},{"t":"b","n":["two"]}]""")]
+    [InlineData("""[{"t":"a","n":["one"]},{"t":"b","n":"two"}]""")]
+    [InlineData("""[{"t":"a","n":null},{"t":"b","n":["two"]},{"t":"c"}]""")]
+    public void A_field_that_holds_a_list_in_any_record_takes_no_column(string stored) =>
+        Assert.Equal(["t"], Assert.Single(TableImport.Collections([new("x", stored)])).Declaration.Fillable().Select(f => f.Name));
 }

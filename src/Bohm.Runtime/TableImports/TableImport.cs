@@ -16,6 +16,9 @@ public static class FieldKind
     public const string Number = "number";
     public const string Date = "date";
     public const string Boolean = "boolean";
+
+    /// <summary>A list or an object inside the record. No cell goes into it (<see cref="ImportDeclaration.Fillable"/>).</summary>
+    public const string Nested = "nested";
 }
 
 /// <summary>One field of the records in a collection.</summary>
@@ -31,7 +34,11 @@ public sealed record ImportField(string Name, string Kind, bool Required = false
 /// </summary>
 /// <param name="Collection">The storage key whose value is the array of records.</param>
 /// <param name="Identity">The field by which a row is the same record as one already there; <see langword="null"/> when rows are only added.</param>
-public sealed record ImportDeclaration(string Collection, IReadOnlyList<ImportField> Fields, string? Identity = null);
+public sealed record ImportDeclaration(string Collection, IReadOnlyList<ImportField> Fields, string? Identity = null)
+{
+    /// <summary>The fields a column can go into — every one but those holding a list or an object, which a cell's text would break.</summary>
+    public IEnumerable<ImportField> Fillable() => Fields.Where(f => f.Kind != FieldKind.Nested);
+}
 
 /// <summary>A collection found in an application's stored data, with its fields as the records show them.</summary>
 /// <param name="Records">How many records it holds now.</param>
@@ -89,7 +96,8 @@ public static partial class TableImport
     /// <summary>
     /// The collections in an application's stored data: every key whose value is a JSON array of
     /// objects (stored as JSON text, the way pages keep data), with fields in the order the records
-    /// first show them and each field's kind as every record agrees on it (text when they do not).
+    /// first show them and each field's kind as every record agrees on it (text when they do not, nested
+    /// when any of them holds a list or an object there).
     /// A collection with no records yet has no fields to show and is left out.
     /// </summary>
     public static IReadOnlyList<CollectionCandidate> Collections(IEnumerable<KeyValuePair<string, string>> stored)
@@ -106,7 +114,7 @@ public static partial class TableImport
                 {
                     var kind = KindOf(node);
                     if (!kinds.TryGetValue(name, out var known)) { kinds[name] = kind; order.Add(name); }
-                    else if (known != kind && kind is not null) kinds[name] = known is null ? kind : FieldKind.Text;
+                    else if (known != kind && kind is not null) kinds[name] = known is null ? kind : known == FieldKind.Nested || kind == FieldKind.Nested ? FieldKind.Nested : FieldKind.Text;
                 }
             }
 
@@ -149,7 +157,8 @@ public static partial class TableImport
         var mapping = Match(declaration, file.Headers, chosen);
         var fieldsByName = declaration.Fields.ToDictionary(f => f.Name, StringComparer.Ordinal);
         var generated = GeneratedId(declaration, existing, mapping);
-        var unfilled = declaration.Fields.Where(f => !mapping.Any(m => m.Field == f.Name) && f.Name != generated?.Field).Select(f => f.Name).ToList();
+        var empties = EmptyNested(declaration, existing);
+        var unfilled = declaration.Fillable().Where(f => !mapping.Any(m => m.Field == f.Name) && f.Name != generated?.Field).Select(f => f.Name).ToList();
 
         var result = new JsonArray();
         var index = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
@@ -209,6 +218,7 @@ public static partial class TableImport
                 record[g.Field] = g.Numeric ? JsonValue.Create(++nextNumber) : JsonValue.Create($"import-{fileTag}-{r + 2}");
             }
 
+            foreach (var (name, empty) in empties) record[name] = empty.DeepClone();
             result.Add(record);
             newRecords.Add(record);
             if (declaration.Identity is { } k && IdentityText(record[k]) is { } newId) index.TryAdd(newId, record);
@@ -227,7 +237,7 @@ public static partial class TableImport
     /// </summary>
     private static List<ColumnMapping> Match(ImportDeclaration declaration, IReadOnlyList<string> headers, IReadOnlyDictionary<string, string?>? chosen)
     {
-        var names = declaration.Fields.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+        var names = declaration.Fillable().Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
         var taken = new HashSet<string>(StringComparer.Ordinal);
         if (chosen is not null) foreach (var field in chosen.Values) if (field is not null) taken.Add(field);
 
@@ -258,7 +268,7 @@ public static partial class TableImport
         ];
         foreach (var same in ways)
         {
-            foreach (var field in declaration.Fields)
+            foreach (var field in declaration.Fillable())
             {
                 if (taken.Contains(field.Name)) continue;
                 if (same(field.Name, header) || field.Aliases?.Any(a => same(a, header)) == true) return field.Name;
@@ -291,6 +301,24 @@ public static partial class TableImport
         return null;
     }
 
+    /// <summary>
+    /// What a new record holds in each nested field every record already there has the same way: an empty list where they
+    /// hold lists, an empty object where they hold objects — the page's code goes through them without asking. A field some
+    /// record lacks, or holds another way, is left out: the page already meets records without it.
+    /// </summary>
+    private static List<(string Name, JsonNode Empty)> EmptyNested(ImportDeclaration declaration, List<JsonObject> existing)
+    {
+        var empties = new List<(string, JsonNode)>();
+        if (existing.Count == 0) return empties;
+        foreach (var field in declaration.Fields.Where(f => f.Kind == FieldKind.Nested))
+        {
+            if (existing.All(r => r[field.Name] is JsonArray)) empties.Add((field.Name, new JsonArray()));
+            else if (existing.All(r => r[field.Name] is JsonObject)) empties.Add((field.Name, new JsonObject()));
+        }
+
+        return empties;
+    }
+
     /// <summary>The records in a stored value — a JSON array of objects — or <see langword="null"/> when it is not one.</summary>
     internal static List<JsonObject>? Records(string value)
     {
@@ -318,6 +346,7 @@ public static partial class TableImport
         JsonValue v when v.GetValueKind() is JsonValueKind.True or JsonValueKind.False => FieldKind.Boolean,
         JsonValue v when v.GetValueKind() == JsonValueKind.String => IsoDate().IsMatch(v.GetValue<string>()) ? FieldKind.Date : FieldKind.Text,
         null => null,
+        JsonArray or JsonObject => FieldKind.Nested,
         _ => FieldKind.Text,
     };
 
