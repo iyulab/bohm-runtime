@@ -136,11 +136,12 @@ public sealed partial class AdoptionCatalog
     /// <summary>
     /// Shortens every recorded original path in an exported folder to its file name, and drops the record of the
     /// registry it was installed from, of when it was received here and the words a person asked a change with — where this computer's files and
-    /// registries are, and what its person said — a change's words and the words it was first asked for with — is not the receiver's.
+    /// registries are, and what its person said — a change's words and the words it was first asked for with — is not the receiver's. Nor is the site a person last picked a page from.
     /// </summary>
     private static async Task KeepWhatTravelsAsync(string folder, CancellationToken cancellationToken)
     {
         await AppMeaning.KeepWhatTravelsAsync(folder, cancellationToken).ConfigureAwait(false);
+        using (var sources = AppSources.Open(folder)) await sources.ForgetPickedSitesAsync(cancellationToken).ConfigureAwait(false);
         var records = new List<string> { Path.Combine(folder, RecordFile) };
         var revisions = Path.Combine(folder, RevisionsDirectory);
         if (Directory.Exists(revisions)) records.AddRange(Directory.EnumerateFiles(revisions, RevisionFile, SearchOption.AllDirectories));
@@ -234,7 +235,7 @@ public sealed partial class AdoptionCatalog
     {
         if (!File.Exists(Path.Combine(folder, AppSources.RulesFile))) return [];
         using var sources = AppSources.Open(folder);
-        return (await sources.ListAsync(cancellationToken).ConfigureAwait(false)).Select(s => s.Rule.Site).Distinct(StringComparer.Ordinal).ToList();
+        return (await sources.ListAsync(cancellationToken).ConfigureAwait(false)).Where(s => !s.Rule.Pick).Select(s => s.Rule.Site).Distinct(StringComparer.Ordinal).ToList();
     }
 
     private static string DisplayName(AdoptedApp app)

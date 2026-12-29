@@ -76,7 +76,7 @@ public sealed record PackageManifest(string ManifestVersion, string Format, stri
 /// The AI services its current page calls, by id — found by looking for each service's address in the
 /// page, so a call built from pieces at run time is missed. Best effort, for a person to read.
 /// </param>
-/// <param name="Tabs">The sites its sources read pages from.</param>
+/// <param name="Tabs">The sites its sources read pages from. A source read only from pages the person picks names none.</param>
 /// <param name="Network">Hosts it may reach on its own. Always empty: an application's requests do not leave the computer.</param>
 /// <param name="Shared">Collections it shares with others. Empty until shared data exists.</param>
 public sealed record PackagePermissions(bool Storage, IReadOnlyList<string> Ai, IReadOnlyList<string> Tabs, IReadOnlyList<string> Network, IReadOnlyList<string> Shared);

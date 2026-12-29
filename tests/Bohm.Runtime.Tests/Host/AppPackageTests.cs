@@ -705,4 +705,49 @@ public sealed class AppPackageTests : IAsyncLifetime
 
     private static string[] Files(string folder) =>
         Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(folder, f).Replace('\\', '/')).Order(StringComparer.Ordinal).ToArray();
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("all")]
+    public async Task A_package_does_not_say_where_the_person_last_picked_a_page(string data)
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        var id = await _host.AdoptAsync("<!doctype html><title>Saved</title>");
+        var folder = Path.Combine(_host.DataRoot, "adopted", id);
+        using (var sources = AppSources.Open(folder))
+        {
+            await sources.DeclareAsync("saved", new SourceRule("https://last-visited.example/", "", ["title"], "the title", Pick: true), granted: true, cancel);
+            await sources.DeclareAsync("prices", new SourceRule("https://supplier.example/prices", "table", ["item"]), granted: true, cancel);
+        }
+
+        var package = Path.Combine(_out, "Saved.bohm");
+        using (var packed = await PackAsync(id, package, data)) HttpAssert.Status(HttpStatusCode.OK, packed);
+
+        using (var zip = ZipFile.OpenRead(package))
+        {
+            foreach (var entry in zip.Entries)
+            {
+                using var reader = new StreamReader(entry.Open());
+                Assert.DoesNotContain("last-visited.example", await reader.ReadToEndAsync(cancel));
+            }
+
+            Assert.Equal(["https://supplier.example/prices"], Strings(ReadManifest(zip).GetProperty("permissions").GetProperty("tabs")));
+        }
+
+        // The rule arrives whole but for its site, and a page picked there brings its own.
+        await using var other = await RunningHost.StartAsync();
+        using (var imported = await ImportAsync(other, package)) HttpAssert.Status(HttpStatusCode.Created, imported);
+        using (var there = AppSources.Open(Path.Combine(other.DataRoot, "adopted", id)))
+        {
+            var source = (await there.ListAsync(cancel))[0];
+            Assert.Equal((SourceRule.NoSite, "the title", true), (source.Rule.Site, source.Rule.Read, source.Rule.Pick));
+            Assert.Null(source.Grant);
+            await there.DeclareAsync("saved", source.Rule with { Site = "https://mine.example/" }, granted: true, cancel);
+            Assert.Equal(RecordOutcome.Recorded, (await there.RecordAsync("saved", "https://mine.example/1", ["title"], [["a"]], cancel)).Outcome);
+        }
+
+        // Here it stays as it was.
+        using var here = AppSources.Open(folder);
+        Assert.Equal("https://last-visited.example/", (await here.ListAsync(cancel))[0].Grant!.Site);
+    }
 }

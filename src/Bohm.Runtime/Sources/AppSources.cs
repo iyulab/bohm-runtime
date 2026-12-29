@@ -22,6 +22,12 @@ public sealed record SourceRule(string Site, string Selector, IReadOnlyList<stri
     /// <summary>The longest <see cref="Read"/>.</summary>
     public const int MaxRead = 500;
 
+    /// <summary>
+    /// The site of a picking rule that names none: a rule that travels to another person (<see cref="AppSources.ForgetPickedSitesAsync"/>).
+    /// No page is ever under it — the first page a person puts in brings its own site and their permission.
+    /// </summary>
+    public const string NoSite = "https://picked-page.invalid/";
+
     /// <summary>Whether the model reads this source out of the page's text, rather than a table being copied.</summary>
     public bool ReadByModel => !string.IsNullOrWhiteSpace(Read);
 
@@ -526,12 +532,13 @@ public sealed partial class AppSources : IDisposable
 
     /// <summary>
     /// What the source's rows became since the person last looked: the latest reading against the last one they had seen (the first
-    /// reading kept, before they ever looked). <see langword="null"/> for no such source, or nothing new and nothing changed.
+    /// reading kept, before they ever looked). <see langword="null"/> for no such source, or nothing new and nothing changed — and for a
+    /// source read only from picked pages (<see cref="SourceRule.Pick"/>): each reading is another page, put in by the person, not a later look at the same one.
     /// </summary>
     public async Task<SourceChanges?> ChangesAsync(string name, CancellationToken cancellationToken = default)
     {
         if (await ReadingsAsync(name, cancellationToken).ConfigureAwait(false) is not [var first, .., var latest] readings) return null;
-        if ((await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(s => s.Name == name) is not { } source) return null;
+        if ((await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(s => s.Name == name) is not { Rule.Pick: false } source) return null;
         var since = source.SeenAt is { } seen ? readings.LastOrDefault(r => r.ReadAt <= seen) ?? first : first;
         if (ReferenceEquals(since, latest)) return null;
         var changes = Compare(name, source.Rule.Columns, since, latest);
@@ -613,6 +620,26 @@ public sealed partial class AppSources : IDisposable
             var sources = await ReadRulesAsync(cancellationToken).ConfigureAwait(false);
             if (sources.All(s => s.Grant is null && s.Watch is null && s.LastReadAt is null)) return;
             await WriteRulesAsync([.. sources.Select(s => s with { Grant = null, LastReadAt = null, Watch = null })], cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Takes the site out of every rule read only from picked pages (<see cref="SourceRule.NoSite"/>), with its permission —
+    /// for a package: that site is where the person last picked a page, which tells the receiver where they were and is of no
+    /// use to them. The other rules name the page they read, and keep it.
+    /// </summary>
+    public async Task ForgetPickedSitesAsync(CancellationToken cancellationToken = default)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var sources = await ReadRulesAsync(cancellationToken).ConfigureAwait(false);
+            if (!sources.Any(s => s.Rule.Pick)) return;
+            await WriteRulesAsync([.. sources.Select(s => s.Rule.Pick ? s with { Rule = s.Rule with { Site = SourceRule.NoSite }, Grant = null } : s)], cancellationToken).ConfigureAwait(false);
         }
         finally
         {

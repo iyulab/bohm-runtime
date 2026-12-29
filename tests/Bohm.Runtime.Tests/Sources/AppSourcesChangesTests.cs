@@ -94,4 +94,17 @@ public sealed class AppSourcesChangesTests : IDisposable
         var later = await sources.ChangesAsync("notices", Cancel);
         Assert.Equal((0, 1), (later!.Count, later.Removed));   // only what came after: one row gone
     }
+
+    [Fact]
+    public async Task Pages_the_person_picks_are_not_compared_with_each_other()
+    {
+        var sources = Open();
+        await sources.DeclareAsync("saved", Notices with { Pick = true }, granted: true, Cancel);
+        await sources.RecordAsync("saved", Notices.Site, Notices.Columns, [["Road repair", "12-12"]], Cancel);
+        _clock.Now = _clock.Now.AddMinutes(1);
+        await sources.RecordAsync("saved", Notices.Site, Notices.Columns, [["Bridge check", "12-20"]], Cancel);
+
+        Assert.Null(await sources.ChangesAsync("saved", Cancel));
+        Assert.Equal(2, (await sources.ReadingsAsync("saved", Cancel))!.Count);
+    }
 }
