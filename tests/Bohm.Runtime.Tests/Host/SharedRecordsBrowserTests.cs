@@ -136,6 +136,182 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
         await Assertions.Expect(second.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
     }
 
+    // A list whose rows turn into fields when the person presses the row's edit button, all drawn again on every change.
+    // __SAVE__ is the record the save starts from: the one the row was drawn with, or one read again at that moment.
+    private const string RowEditApp = """
+        <!doctype html>
+        <html><head><meta charset="utf-8"><title>대출 장부</title></head>
+        <body>
+          <input id="title"><button id="add">추가</button>
+          <table><tbody id="list"></tbody></table>
+          <script>
+            const body = document.getElementById('list');
+            let loans = [], editing = null;
+            const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+            function render() {
+              body.textContent = '';
+              loans.forEach((l) => {
+                if (editing !== l._id) {
+                  body.append(el('tr', {}, el('td', { className: 't' }, l.title), el('td', { className: 'w' }, l.who || ''),
+                    el('td', {}, el('button', { className: 'edit', onclick: () => { editing = l._id; render(); } }, '수정'))));
+                  return;
+                }
+                const title = el('input', { id: 'eTitle', value: l.title }), who = el('input', { id: 'eWho', value: l.who || '' });
+                body.append(el('tr', {}, el('td', {}, title), el('td', {}, who), el('td', {},
+                  el('button', { id: 'save', onclick: () => { bohmRecords.put('loans', Object.assign({}, __SAVE__, { title: title.value, who: who.value })); editing = null; render(); } }, '저장'),
+                  el('button', { id: 'cancel', onclick: () => { editing = null; render(); } }, '취소'))));
+              });
+            }
+            document.getElementById('add').onclick = () => { bohmRecords.put('loans', { title: document.getElementById('title').value, who: '정우진' }); document.getElementById('title').value = ''; };
+            bohmRecords.subscribe('loans', (rows) => { loans = rows; render(); });
+            loans = bohmRecords.list('loans'); render();
+          </script>
+        </body></html>
+        """;
+
+    // The edit form is part of the page and stays; the record is read again when saving.
+    private const string FormEditApp = """
+        <!doctype html>
+        <html><head><meta charset="utf-8"><title>대출 장부</title></head>
+        <body>
+          <input id="title"><button id="add">추가</button>
+          <form id="f" hidden><input id="eTitle"><input id="eWho"><button id="save">저장</button></form>
+          <table><tbody id="list"></tbody></table>
+          <script>
+            let editing = null;
+            const $ = (id) => document.getElementById(id);
+            function render(loans) {
+              $('list').innerHTML = loans.map((l) => '<tr><td class="t">' + l.title + '</td><td class="w">' + (l.who || '') + '</td><td><button class="edit" data-id="' + l._id + '">수정</button></td></tr>').join('');
+              document.querySelectorAll('.edit').forEach((b) => b.onclick = () => { editing = b.dataset.id; const l = bohmRecords.get('loans', editing); $('eTitle').value = l.title; $('eWho').value = l.who; $('f').hidden = false; });
+            }
+            $('f').onsubmit = (e) => { e.preventDefault(); bohmRecords.put('loans', Object.assign({}, bohmRecords.get('loans', editing), { title: $('eTitle').value, who: $('eWho').value })); $('f').hidden = true; };
+            $('add').onclick = () => { bohmRecords.put('loans', { title: $('title').value, who: '정우진' }); $('title').value = ''; };
+            bohmRecords.subscribe('loans', render); render(bohmRecords.list('loans'));
+          </script>
+        </body></html>
+        """;
+
+    public static TheoryData<string, bool> EditingApps => new()
+    {
+        { RowEditApp.Replace("__SAVE__", "l", StringComparison.Ordinal), true },
+        { RowEditApp.Replace("__SAVE__", "l", StringComparison.Ordinal), false },
+        { RowEditApp.Replace("__SAVE__", "bohmRecords.get('loans', l._id)", StringComparison.Ordinal), true },
+        { RowEditApp.Replace("__SAVE__", "bohmRecords.get('loans', l._id)", StringComparison.Ordinal), false },
+        { FormEditApp, true },
+        { FormEditApp, false },
+    };
+
+    private async Task<(IPage First, IPage Second)> TwoPeopleAsync(string app, string title)
+    {
+        var id = await _desktop.AdoptAsync(app);
+        var first = await OpenAsync(id);
+        var second = await OpenAsync(id);
+        await AddAsync(first.MainFrame, title);
+        await Assertions.Expect(second.Locator("td.t")).ToHaveTextAsync([title], new() { Timeout = 15000 });
+        return (first, second);
+    }
+
+    /// <summary>The first page's person changes the first record's "who", the way a person does.</summary>
+    private static async Task ChangeWhoAsync(IPage page, string who)
+    {
+        await page.Locator(".edit").First.ClickAsync();
+        await page.FillAsync("#eWho", who);
+        await page.ClickAsync("#save");
+        await Assertions.Expect(page.Locator("td.w").First).ToHaveTextAsync(who);
+    }
+
+    [Theory]
+    [MemberData(nameof(EditingApps))]
+    public async Task What_a_person_is_typing_into_an_open_edit_survives_someone_elses_change_and_both_values_are_shown_on_saving(string app, bool typedBefore)
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var (first, second) = await TwoPeopleAsync(app, "모모");
+
+        await second.ClickAsync(".edit");
+        if (typedBefore) await second.FillAsync("#eWho", "정우진(5층)");
+        await ChangeWhoAsync(first, "정우진(3층)");
+        await first.WaitForFunctionAsync("bohmRecords.unsaved() === 0");
+        await Task.Delay(1500, Cancel);   // well after the news reached the page: the pace of a person
+
+        if (typedBefore) await Assertions.Expect(second.Locator("#eWho")).ToHaveValueAsync("정우진(5층)");
+        else await second.FillAsync("#eWho", "정우진(5층)");
+        await second.ClickAsync("#save");
+
+        var card = second.Locator("[data-bohm-records-card] .card");
+        await Assertions.Expect(card.Locator(".theirs")).ToContainTextAsync("정우진 → 정우진(3층)", new() { Timeout = 15000 });
+        await Assertions.Expect(card.Locator(".mine")).ToContainTextAsync("정우진 → 정우진(5층)");
+        await Assertions.Expect(first.Locator("td.w")).ToHaveTextAsync(["정우진(3층)"]);
+    }
+
+    [Fact]
+    public async Task Someone_adding_another_record_does_not_disturb_an_open_edit_and_shows_once_the_edit_is_closed()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var (first, second) = await TwoPeopleAsync(RowEditApp.Replace("__SAVE__", "l", StringComparison.Ordinal), "모모");
+        await second.ClickAsync(".edit");
+        await second.FillAsync("#eWho", "박서연(5층)");
+        await AddAsync(first.MainFrame, "데미안");
+        await first.WaitForFunctionAsync("bohmRecords.unsaved() === 0");
+        await Task.Delay(1500, Cancel);
+        await Assertions.Expect(second.Locator("#eWho")).ToHaveValueAsync("박서연(5층)");
+
+        await second.ClickAsync("#cancel");
+        await Assertions.Expect(second.Locator("td.t")).ToHaveTextAsync(["모모", "데미안"], new() { Timeout = 5000 });
+
+        // An edit nobody else touched saves without a card, and the news that waited arrives with it.
+        await second.Locator(".edit").First.ClickAsync();
+        await second.FillAsync("#eWho", "박서연(5층)");
+        await AddAsync(first.MainFrame, "코스모스");
+        await first.WaitForFunctionAsync("bohmRecords.unsaved() === 0");
+        await second.ClickAsync("#save");
+        await Assertions.Expect(second.Locator("td.t")).ToHaveTextAsync(["모모", "데미안", "코스모스"], new() { Timeout = 5000 });
+        await Assertions.Expect(first.Locator("td.w").First).ToHaveTextAsync("박서연(5층)", new() { Timeout = 15000 });
+        await Assertions.Expect(second.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
+    }
+
+    [Fact]
+    public async Task Text_left_in_the_field_for_a_new_record_does_not_hold_back_what_others_add()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        var (first, second) = await TwoPeopleAsync(RowEditApp.Replace("__SAVE__", "l", StringComparison.Ordinal), "모모");
+        await second.FillAsync("#title", "적다 만 제목");
+        await AddAsync(first.MainFrame, "데미안");
+        await Assertions.Expect(second.Locator("td.t")).ToHaveTextAsync(["모모", "데미안"], new() { Timeout = 5000 });
+        await Assertions.Expect(second.Locator("#title")).ToHaveValueAsync("적다 만 제목");
+    }
+
+    [Fact]
+    public async Task A_page_drawn_whole_again_keeps_what_was_typed_and_a_table_of_fields_keeps_hearing_others()
+    {
+        Assert.SkipWhen(_browser is null, NoBrowser);
+        const string App = """
+            <!doctype html>
+            <html><head><meta charset="utf-8"><title>비품</title></head><body><div id="root"></div>
+              <script>
+                const root = document.getElementById('root');
+                function render(rows) {
+                  root.innerHTML = '<input id="title" placeholder="새 비품"><button id="add">추가</button><table>' + rows.map((r) => '<tr><td class="t">' + r.title + '</td><td><input class="n" data-id="' + r._id + '" value="' + r.count + '"></td></tr>').join('') + '</table>';
+                  root.querySelector('#add').onclick = () => bohmRecords.put('items', { title: root.querySelector('#title').value, count: '7' });
+                  root.querySelectorAll('.n').forEach((i) => i.onchange = () => bohmRecords.put('items', Object.assign({}, bohmRecords.get('items', i.dataset.id), { count: i.value })));
+                }
+                bohmRecords.subscribe('items', render); render(bohmRecords.list('items'));
+              </script></body></html>
+            """;
+        var (first, second) = await TwoPeopleAsync(App, "토너");
+        await second.Locator("#title").PressSequentiallyAsync("복사");
+        await AddAsync(first.MainFrame, "풀");
+        await Assertions.Expect(second.Locator("td.t")).ToHaveTextAsync(["토너", "풀"], new() { Timeout = 5000 });
+        await second.Keyboard.TypeAsync("지");   // still in the field, where the person left off
+        await Assertions.Expect(second.Locator("#title")).ToHaveValueAsync("복사지");
+
+        await second.Locator(".n").First.FillAsync("8");
+        await second.Locator(".n").First.PressAsync("Tab");
+        await Assertions.Expect(first.Locator(".n").First).ToHaveValueAsync("8", new() { Timeout = 5000 });
+        await AddAsync(first.MainFrame, "가위");
+        await Assertions.Expect(second.Locator("td.t")).ToHaveTextAsync(["토너", "풀", "가위"], new() { Timeout = 5000 });
+        await Assertions.Expect(second.Locator("[data-bohm-records-card]")).ToHaveCountAsync(0);
+    }
+
     [Fact]
     public async Task A_person_is_never_in_conflict_with_their_own_earlier_change()
     {

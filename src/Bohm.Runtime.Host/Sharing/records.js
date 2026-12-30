@@ -19,6 +19,10 @@
 // takes the event (preventDefault), a card asks the person which value to keep, theirs or the other person's - never a silent
 // overwrite either way.
 //
+// A page usually draws its whole list again on every change, and with it the row a person has open for editing. So while an
+// edit is open, what other people changed waits: neither the listeners nor list() and get() hear of it until the edit is
+// closed, and saving it is a change of the version the person saw. Their own changes are heard at once, as always.
+//
 // This file must stay ASCII: it is spliced into documents of any ASCII-compatible encoding.
 (function () {
   "use strict";
@@ -177,11 +181,13 @@
     var base = typeof rev === "number" && rev >= 0 && rev <= heard ? rev : heard;
     // Versions this page made itself since then are no one else's change: a form saved twice, or one read while its first
     // save was on its way, is not in conflict with itself.
+    if (v && s) base = Math.min(base, startedFrom(k, s, v));
     for (var next = ownFrom(k, base); next !== null && next <= heard; next = ownFrom(k, base)) base = next;
     var op = { n: ++n, c: c, id: id, base: base, v: v };
     was.set(op.n, before && base === before.base ? before.was : (s && base === s.rev ? copy(s.v) : (versions.get(k + "\u0000" + base) || null)));
     local.set(k, { c: c, id: id, v: v, base: op.base, n: op.n, at: new Date().toISOString(), was: was.get(op.n) });
     unacked.push(op);
+    if (v) committed(v);
     changed(c);
     status();
     schedule(0);
@@ -241,7 +247,7 @@
       touched.add(op.c);
       return false;
     });
-    touched.forEach(changed);
+    hear([], touched);
   }
 
   function take(s) {
@@ -274,6 +280,166 @@
     });
   }
 
+  // News - what others changed, and what the ledger answered - is applied and told at once, or kept in order while the person
+  // has an edit open (see the top of this file) or is in the middle of composing a character.
+  var waiting = [];
+  var waitingNames = new Set();
+  var waitTimer = 0;
+  function hear(changes, names) {
+    changes.forEach(function (s) { waiting.push(s); });
+    names.forEach(function (name) { waitingNames.add(name); });
+    release();
+  }
+  function release() {
+    if (waiting.length === 0 && waitingNames.size === 0) return;
+    if (composing || editOpen()) {
+      if (!waitTimer) waitTimer = setTimeout(function () { waitTimer = 0; release(); }, 200);
+      return;
+    }
+    var names = waitingNames;
+    waiting.forEach(function (s) { take(s); names.add(s.c); });
+    waiting = [];
+    waitingNames = new Set();
+    var typing = typedFields();
+    names.forEach(changed);
+    if (typing.length) Promise.resolve().then(function () { putBack(typing); });   // after the listeners, told in the microtask before
+  }
+
+  // What the person has under their hands. A field counts as part of an open edit when a script put it on the page after it
+  // loaded and it held a value of a record then: a row that turned into fields, a dialog drawn for a record. A page whose
+  // records are always fields (a table of inputs) never shows records without them, so there only the field in use counts.
+  var drawn = new WeakMap();         // a field a script put on the page -> whether it held a record's value then, and which value
+  var starts = new WeakMap();        // field -> its value before the person typed in it
+  var typedTo = new WeakMap();       // field -> its value after the person last typed in it
+  var composing = false;
+  var seenPlain = false;             // records were once shown with none of their values in a field
+  var lastAct = 0;
+  var IDLE = 60000;                  // an edit opened but not typed in holds news back this long after the person's last act
+
+  function isText(el) {
+    if (el.tagName === "TEXTAREA") return true;
+    return el.tagName === "INPUT" && /^(text|email|tel|url|number|date|time|datetime-local|month|week)$/.test(el.type || "text");
+  }
+  function textFields(root) {
+    return Array.prototype.filter.call(root.querySelectorAll("input, textarea"), isText);
+  }
+  function shown(el) { return el.isConnected && el.getClientRects().length > 0; }
+  function same(value, text) { return value !== null && value !== undefined && typeof value !== "object" && String(value).trim() === text.trim(); }
+  function recordValues() {
+    var values = new Set();
+    var add = function (v) {
+      if (v) Object.keys(v).forEach(function (name) { if (v[name] !== null && typeof v[name] !== "object" && String(v[name]).trim()) values.add(String(v[name]).trim()); });
+    };
+    server.forEach(function (s) { add(s.v); });
+    local.forEach(function (p) { add(p.v); });
+    return values;
+  }
+  function typed(el) { return typedTo.has(el) && el.value === typedTo.get(el) && el.value !== (starts.get(el) || ""); }
+
+  function editOpen() {
+    var fields = textFields(document).filter(function (el) { return drawn.has(el) && shown(el); });
+    var ofRecord = fields.filter(function (el) { return drawn.get(el).ofRecord; });
+    if (ofRecord.length === 0) return false;
+    if (ofRecord.some(typed)) return true;
+    if (seenPlain && fields.some(typed)) return true;
+    if (Date.now() - lastAct > IDLE) return false;
+    return seenPlain || ofRecord.indexOf(document.activeElement) >= 0;
+  }
+
+  function act() {
+    lastAct = Date.now();
+    if (seenPlain || server.size + local.size === 0) return;
+    var values = recordValues();
+    seenPlain = values.size > 0 && !textFields(document).some(function (el) { return shown(el) && values.has(el.value.trim()); });
+  }
+  // Heard before the page's own handlers: what stood on the page when the person acted.
+  ["pointerdown", "click", "keydown"].forEach(function (name) { window.addEventListener(name, act, true); });
+  function begin(event) {
+    var el = event.composedPath ? event.composedPath()[0] : event.target;
+    if (el && el.tagName && isText(el) && (!starts.has(el) || el.value !== typedTo.get(el))) starts.set(el, el.value);
+  }
+  window.addEventListener("focusin", begin, true);
+  window.addEventListener("beforeinput", begin, true);
+  window.addEventListener("input", function (event) {
+    var el = event.composedPath ? event.composedPath()[0] : event.target;
+    lastAct = Date.now();
+    if (!el || !el.tagName || !isText(el)) return;
+    if (!starts.has(el)) starts.set(el, drawn.has(el) ? drawn.get(el).value : el.defaultValue || "");
+    typedTo.set(el, el.value);
+  }, true);
+  window.addEventListener("compositionstart", function () { composing = true; }, true);
+  window.addEventListener("compositionend", function () { composing = false; }, true);
+  window.addEventListener("focusout", function () { composing = false; }, true);
+  new MutationObserver(function (list) {
+    if (document.readyState === "loading") return;
+    var values = null;
+    list.forEach(function (m) {
+      Array.prototype.forEach.call(m.addedNodes, function (node) {
+        if (node.nodeType !== 1) return;
+        var fields = textFields(node);
+        if (/^(INPUT|TEXTAREA)$/.test(node.tagName) && isText(node)) fields.push(node);
+        fields.forEach(function (el) {
+          if (drawn.has(el)) return;
+          values = values || recordValues();
+          drawn.set(el, { ofRecord: values.has(el.value.trim()), value: el.value });
+        });
+      });
+    });
+  }).observe(document, { childList: true, subtree: true });
+
+  // The version the person's change began from, told by the field: it held a value the record no longer has, but had in a version
+  // this page held before. (A page that reads the record again when saving says nothing of it.)
+  function startedFrom(k, s, v) {
+    var from = s.rev;
+    var fields = textFields(document).filter(function (el) { return typedTo.has(el) && starts.has(el) && shown(el); });
+    if (fields.length === 0 || !s.v) return from;
+    Object.keys(v).forEach(function (name) {
+      if (JSON.stringify(v[name]) === JSON.stringify(s.v[name])) return;
+      fields.forEach(function (el) {
+        var start = starts.get(el);
+        if (!start.trim() || !same(v[name], el.value) || same(s.v[name], start)) return;
+        versions.forEach(function (old, at) {
+          var cut = at.lastIndexOf("\u0000");
+          if (at.slice(0, cut) === k && old && same(old[name], start)) from = Math.min(from, Number(at.slice(cut + 1)));
+        });
+      });
+    });
+    return from;
+  }
+  // What was typed is in a record now: the field is no longer an edit under way.
+  function committed(v) {
+    textFields(document).forEach(function (el) {
+      if (typedTo.has(el) && Object.keys(v).some(function (name) { return same(v[name], el.value); })) { starts.set(el, el.value); typedTo.delete(el); }
+    });
+  }
+
+  // A page that draws its fields for a new record again too: what was typed goes into the field that took the old one's place.
+  function typedFields() {
+    var all = fields();
+    return all.map(function (el, i) {
+      if (!isText(el) || !typed(el) || !shown(el)) return null;
+      var at = null;
+      try { at = [el.selectionStart, el.selectionEnd]; } catch (e) { /* a type without a selection */ }
+      return { el: el, keys: fieldKeys(el, i), value: el.value, start: starts.get(el) || "", focused: document.activeElement === el, at: at };
+    }).filter(Boolean);
+  }
+  function putBack(typing) {
+    var here = null;
+    typing.forEach(function (t) {
+      if (t.el.isConnected) return;
+      here = here || fields();
+      var match = here.filter(function (el, i) { return isText(el) && fieldKeys(el, i).some(function (k) { return t.keys.indexOf(k) >= 0; }); });
+      if (match.length !== 1 || match[0].value === t.value || match[0].value !== t.start) return;
+      var el = match[0];
+      starts.set(el, t.start);
+      el.value = t.value;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      if (!t.focused) return;
+      el.focus();
+      try { if (t.at && t.at[0] !== null) el.setSelectionRange(t.at[0], t.at[1]); } catch (e) { /* a type without a selection */ }
+    });
+  }
+
   function schedule(delay) { if (!timer) timer = setTimeout(pump, delay); }
 
   function setOnline(value) {
@@ -291,10 +457,8 @@
     }).then(function (page) {
       pollDelay = 1000;
       setOnline(true);
-      var touched = new Set();
-      (page.changes || []).forEach(function (s) { take(s); touched.add(s.c); });
       seq = Math.max(seq, page.seq);
-      touched.forEach(changed);
+      hear(page.changes || [], new Set());
       setTimeout(poll, 0);
     }, function () {
       if (refused) return;
