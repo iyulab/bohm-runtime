@@ -413,5 +413,23 @@ public sealed class SharedRecordsBrowserTests : IAsyncLifetime
         // A reload of the link (the key is kept by the browser now) opens it again.
         await colleague.ReloadAsync();
         await ShowsAsync(colleague.FrameLocator("#frame").Locator("#list"), "데미안 · 박지민", "모모 · 한현우", "코스모스 · 박지민", "어린 왕자 · 한현우");
+
+        // Switching to a new version: a page being replaced may say «out of reach» on its way out (WebKit fails its waiting request
+        // as the frame moves on). That is not the server's state, and no such line is left over the new version.
+        frame = colleague.Frames.Single(f => f.Url.Contains("/app?t=", StringComparison.Ordinal));
+        await frame.EvaluateAsync("() => addEventListener('beforeunload', () => parent.postMessage({ bohmRecords: 'status', online: false, unsaved: 0 }, '*'))");
+        using (var control = _desktop.ControlClient())
+        using (var revised = await control.PostAsync($"/__control/apps/{id}/revisions", new ByteArrayContent(Encoding.UTF8.GetBytes(LoansApp + "<p id=\"second\">2</p>")), Cancel))
+            Assert.True(revised.IsSuccessStatusCode, await revised.Content.ReadAsStringAsync(Cancel));
+        await colleague.Locator("#fresh-go").ClickAsync(new() { Timeout = 30000 });
+        await Assertions.Expect(app.Locator("#second")).ToBeVisibleAsync(new() { Timeout = 15000 });
+        await Assertions.Expect(colleague.Locator("#fresh")).ToBeHiddenAsync();
+        await Assertions.Expect(colleague.Locator("#strip")).ToBeHiddenAsync();
+
+        // The new version still says when the server really is out of reach.
+        await colleagueContext.SetOfflineAsync(true);
+        frame = colleague.Frames.Single(f => f.Url.Contains("/app?t=", StringComparison.Ordinal));
+        await AddAsync(frame, "침묵의 봄");
+        await Assertions.Expect(colleague.Locator("#strip")).ToContainTextAsync("회사 서버에 닿지 않습니다", new() { Timeout = 20000 });
     }
 }

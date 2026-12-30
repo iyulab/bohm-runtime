@@ -696,5 +696,6 @@
     }
   });
 
+  status();   // the page that frames this one hears that a new page is here
   setTimeout(poll, 0);
 })();

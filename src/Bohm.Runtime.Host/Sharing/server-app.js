@@ -107,7 +107,9 @@
   }
 
   // What the application's page says about its records: the server out of reach and how much waits in this window, then «n sent».
-  var unsaved = 0, waited = 0, sentTimer = 0;
+  // While the frame moves on to a new version, the page on its way out may still say «out of reach» (WebKit fails its waiting
+  // request); nothing it says then is shown, until the new page has said it is there.
+  var unsaved = 0, waited = 0, sentTimer = 0, replacing = false;
   function strip(kind, title, text, retry) {
     var el = $("strip");
     el.hidden = !kind;
@@ -117,6 +119,8 @@
     $("strip-retry").textContent = retry || "";
   }
   function recordsStatus(online, count) {
+    if (replacing && !online) return;
+    replacing = false;
     unsaved = count;
     if (closed) return;
     if (!online) {
@@ -192,10 +196,12 @@
       if (who.refused) { carrying = null; refusedNotice(who); return; }
       shown = who.revision || shown;
       band(who);
+      replacing = true;
       frame.src = "/a/" + slug + "/app?t=" + encodeURIComponent(who.ticket) + "#k=" + encodeURIComponent(key);
     }, function () { carrying = null; $("fresh-go").disabled = false; });
   }
   function loaded() {
+    replacing = false;
     if (!carrying || !carrying.fields) return;
     if (!carrying.fields.length) { carrying = null; $("fresh").hidden = true; return; }
     $("frame").contentWindow.postMessage({ bohmRecords: "restore", fields: carrying.fields }, "*");
