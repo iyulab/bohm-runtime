@@ -18,11 +18,11 @@ namespace Bohm.Runtime.Host.Control;
 /// the local time: every application as its export (open data folded in first — see <see cref="AdoptionCatalog.ExportAsync(string, string, Bohm.Runtime.Storage.KeyValueStore?, CancellationToken)"/>),
 /// the person's AI choices, skills and tool servers, and the files under the data root that <c>with</c> names (relative paths — the caller's
 /// own). A list of every file with its SHA-256 (<c>backup.json</c>) is written, then every file is read back and compared before the folder
-/// takes its name. The newest <see cref="BackupsKept"/> copies are kept. Answers <c>{ folder, createdAt, apps, records, bytes, shared, notCarried }</c> —
+/// takes its name. The newest <see cref="BackupsKept"/> copies this data root made are kept; copies others keep in the same folder are never touched. Answers <c>{ folder, createdAt, apps, records, bytes, shared, notCarried }</c> —
 /// <c>notCarried</c> names the applications whose page keeps things in the browser's IndexedDB and has not mirrored it into its folder yet.
 /// 400 <c>{ reason }</c>: <c>no-place</c> (<c>to</c> is not an existing folder) or <c>inside</c> (it is inside the data root); 409 <c>{ reason: "busy" }</c>
 /// while another copy is made.</description></item>
-/// <item><term><c>GET /__control/backup?at=</c></term><description>The newest copy in that folder — <c>{ latest }</c>, null when there is none.</description></item>
+/// <item><term><c>GET /__control/backup?at=</c></term><description>The newest copy this data root made in that folder — <c>{ latest }</c>, null when there is none (another's copies there do not count).</description></item>
 /// <item><term><c>POST /__control/backup/check</c></term><description><c>{ from }</c> — a copy, or a folder holding copies (the newest is taken): read
 /// back and compared with its list before anything is taken from it. Answers as making one does; 400 <c>{ reason }</c>: <c>no-backup</c>,
 /// <c>damaged</c> (a file is missing or differs), <c>newer</c> (made by a newer format) or <c>not-empty</c> (applications are already here —
@@ -36,11 +36,14 @@ namespace Bohm.Runtime.Host.Control;
 /// </summary>
 internal static partial class ControlPlane
 {
-    /// <summary>How many copies stay in the chosen folder.</summary>
+    /// <summary>How many copies of one data root stay in the chosen folder.</summary>
     internal const int BackupsKept = 7;
 
     internal const string BackupFormat = "bohm.backup/1";
     internal const string BackupManifest = "backup.json";
+
+    /// <summary>Who made a copy: a random id kept in the data root, not carried in the copy itself (a data root restored elsewhere makes its own).</summary>
+    internal const string BackupOwnerFile = "backup-owner";
     private const string BackupNamePattern = "yyyy-MM-dd HHmmss";
 
     /// <summary>The runtime's own files at the top of the data root that a copy carries — the person's choices, not this computer's.</summary>
@@ -106,11 +109,11 @@ internal static partial class ControlPlane
                 }
 
                 var files = await HashTreeAsync(partial, cancel).ConfigureAwait(false);
-                var manifest = new BackupManifestFile(BackupFormat, RuntimeVersion, createdAt, apps, records, files.Sum(f => f.Size), files, shared, notCarried);
+                var manifest = new BackupManifestFile(BackupFormat, RuntimeVersion, createdAt, apps, records, files.Sum(f => f.Size), files, shared, notCarried, BackupOwner(root, create: true));
                 await File.WriteAllBytesAsync(Path.Combine(partial, BackupManifest), JsonSerializer.SerializeToUtf8Bytes(manifest, BackupJson.Default.BackupManifestFile), cancel).ConfigureAwait(false);
                 if (await CheckCopyAsync(partial, cancel).ConfigureAwait(false) is not { } verified) throw new IOException("The copy did not read back as written.");
                 Bohm.Runtime.FolderMove.Move(partial, target);
-                PruneBackups(place);
+                await PruneBackupsAsync(place, root, cancel).ConfigureAwait(false);
                 await response.WriteAsJsonAsync(Summary(target, verified), BackupJson.Default.BackupSummary, cancellationToken: cancel).ConfigureAwait(false);
             }
             catch
@@ -129,13 +132,13 @@ internal static partial class ControlPlane
     {
         var place = context.Request.Query["at"].ToString();
         BackupSummary? latest = null;
+        var root = Path.GetFullPath(context.RequestServices.GetRequiredService<RuntimeHostOptions>().DataRoot);
         if (Path.IsPathFullyQualified(place) && Directory.Exists(place))
-            foreach (var copy in Copies(place))
-                if (await ReadManifestAsync(copy, cancel).ConfigureAwait(false) is { } manifest)
-                {
-                    latest = Summary(copy, manifest);
-                    break;
-                }
+            await foreach (var (copy, manifest) in OwnCopiesAsync(place, root, cancel).ConfigureAwait(false))
+            {
+                latest = Summary(copy, manifest);
+                break;
+            }
 
         await context.Response.WriteAsJsonAsync(new LatestBackup(latest), BackupJson.Default.LatestBackup, cancellationToken: cancel).ConfigureAwait(false);
     }
@@ -379,9 +382,40 @@ internal static partial class ControlPlane
                         && !Path.GetFileName(d).Contains(".partial-", StringComparison.Ordinal))
             .OrderByDescending(Path.GetFileName, StringComparer.Ordinal);
 
-    private static void PruneBackups(string place)
+    /// <summary>
+    /// The copies in a folder this data root made, newest first. A shared folder may hold other people's. A copy from before copies said
+    /// who made them is this data root's when it holds one of its applications (their ids are random).
+    /// </summary>
+    private static async IAsyncEnumerable<(string Copy, BackupManifestFile Manifest)> OwnCopiesAsync(string place, string root,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancel)
     {
-        foreach (var old in Copies(place).Where(c => File.Exists(Path.Combine(c, BackupManifest))).Skip(BackupsKept))
+        var owner = BackupOwner(root, create: false);
+        foreach (var copy in Copies(place))
+        {
+            if (await ReadManifestAsync(copy, cancel).ConfigureAwait(false) is not { } manifest) continue;
+            var own = manifest.Owner is { } made
+                ? made == owner
+                : Directory.Exists(Path.Combine(copy, "adopted"))
+                    && Directory.EnumerateDirectories(Path.Combine(copy, "adopted")).Any(app => Directory.Exists(Path.Combine(root, "adopted", Path.GetFileName(app))));
+            if (own) yield return (copy, manifest);
+        }
+    }
+
+    private static string? BackupOwner(string root, bool create)
+    {
+        var file = Path.Combine(root, BackupOwnerFile);
+        if (File.Exists(file) && File.ReadAllText(file).Trim() is { Length: > 0 } known) return known;
+        if (!create) return null;
+        var made = Guid.NewGuid().ToString("n");
+        File.WriteAllText(file, made);
+        return made;
+    }
+
+    private static async Task PruneBackupsAsync(string place, string root, CancellationToken cancel)
+    {
+        var own = new List<string>();
+        await foreach (var (copy, _) in OwnCopiesAsync(place, root, cancel).ConfigureAwait(false)) own.Add(copy);
+        foreach (var old in own.Skip(BackupsKept))
         {
             try
             {
@@ -427,8 +461,9 @@ internal static partial class ControlPlane
     // Records: what the copy holds — lists kept under storage keys and the records kept record by record. Shared: applications shared on
     // a company server, whose records are kept there and are not in the copy (they are the owner's again wherever it is restored).
     // NotCarried: applications whose page keeps things in the browser's IndexedDB with no mirror of it in their folder yet.
+    // Owner: the data root that made it (BackupOwnerFile).
     internal sealed record BackupManifestFile(string Format, string Version, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, List<BackupFileEntry> Files, int Shared = 0,
-        List<string>? NotCarried = null);
+        List<string>? NotCarried = null, string? Owner = null);
 
     internal sealed record BackupSummary(string Folder, DateTimeOffset CreatedAt, int Apps, int Records, long Bytes, int Shared, IReadOnlyList<string> NotCarried);
 

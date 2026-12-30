@@ -22,6 +22,12 @@ public sealed class DataBackupTests
         return await client.PostAsync(path, JsonContent.Create(body), Cancel);
     }
 
+    private static async Task<HttpResponseMessage> GetAsync(RunningHost host, string path)
+    {
+        using var client = host.ControlClient();
+        return await client.GetAsync(path, Cancel);
+    }
+
     private static async Task<JsonElement> JsonOf(HttpResponseMessage response) =>
         JsonElement.Parse(await response.Content.ReadAsStringAsync(Cancel));
 
@@ -165,6 +171,44 @@ public sealed class DataBackupTests
     }
 
     [Fact]
+    public async Task Copies_other_people_keep_in_the_same_folder_are_neither_shown_as_ones_own_nor_removed()
+    {
+        var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
+        var (other, _) = await UsedAsync();
+        string theirs, theirsBefore;
+        await using (other)
+        {
+            theirs = (await JsonOf(await PostAsync(other, "/__control/backup", new { to = place }))).GetProperty("folder").GetString()!;
+
+            // One of theirs from before copies said who made them.
+            theirsBefore = Path.Combine(place, "2020-01-01 090000");
+            Directory.Move(theirs, theirsBefore);
+            var list = Path.Combine(theirsBefore, "backup.json");
+            var manifest = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(list))!.AsObject();
+            Assert.True(manifest.Remove("owner"));
+            File.WriteAllText(list, manifest.ToJsonString());
+            Assert.Equal(theirsBefore, (await LatestAsync(other, place)).GetProperty("folder").GetString());   // still theirs: it holds their application
+            theirs = (await JsonOf(await PostAsync(other, "/__control/backup", new { to = place }))).GetProperty("folder").GetString()!;
+        }
+
+        var (mine, _) = await UsedAsync();
+        await using (mine)
+        {
+            Assert.Equal(JsonValueKind.Null, (await LatestAsync(mine, place)).ValueKind);
+            var made = new List<string>();
+            for (var i = 0; i < ControlPlaneBackupsKept + 2; i++)
+                made.Add((await JsonOf(await PostAsync(mine, "/__control/backup", new { to = place }))).GetProperty("folder").GetString()!);
+            Assert.True(Directory.Exists(theirs) && Directory.Exists(theirsBefore));
+            Assert.Equal(ControlPlaneBackupsKept, made.Count(Directory.Exists));
+            Assert.Contains((await LatestAsync(mine, place)).GetProperty("folder").GetString(), made);
+            Assert.False(File.Exists(Path.Combine(made[^1], "backup-owner")));
+        }
+    }
+
+    private static async Task<JsonElement> LatestAsync(RunningHost host, string place) =>
+        (await JsonOf(await GetAsync(host, "/__control/backup?at=" + Uri.EscapeDataString(place)))).GetProperty("latest");
+
+    [Fact]
     public async Task A_place_inside_the_data_root_is_refused_and_only_the_newest_copies_are_kept()
     {
         var (host, _) = await UsedAsync();
@@ -175,16 +219,19 @@ public sealed class DataBackupTests
 
             var place = Directory.CreateTempSubdirectory("bohm-backups-").FullName;
             Directory.CreateDirectory(Path.Combine(place, "my photos"));   // the person's own folder there is never touched
+            // Nine older ones of its own.
             for (var i = 0; i < 9; i++)
             {
-                Directory.CreateDirectory(Path.Combine(place, $"2020-01-0{i + 1} 090000"));
-                File.WriteAllText(Path.Combine(place, $"2020-01-0{i + 1} 090000", "backup.json"), "{}");
+                var made = (await JsonOf(await PostAsync(host, "/__control/backup", new { to = place }))).GetProperty("folder").GetString()!;
+                Directory.Move(made, Path.Combine(place, $"2020-01-0{i + 1} 090000"));
             }
 
             HttpAssert.Status(HttpStatusCode.OK, await PostAsync(host, "/__control/backup", new { to = place }));
             var left = Directory.EnumerateDirectories(place).Select(Path.GetFileName).ToList();
             Assert.Contains("my photos", left);
             Assert.Equal(ControlPlaneBackupsKept + 1, left.Count);
+            Assert.DoesNotContain("2020-01-03 090000", left);
+            Assert.Contains("2020-01-04 090000", left);
         }
     }
 
